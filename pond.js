@@ -87,27 +87,34 @@ let lakeFadeTop;
 // plays, or until a first frame is in), and everything reads that.
 let lakeVideo, lakeStill, lakeFade, lakeFrame, lakeFrameShown=false;
 let lake, lakeTop, lakeBottom, foamA, foamB, sprites, models, gullSheet, distantFish, closeFish, channelMask, heldAngle, splashSheet, bubbleSheet, popSheet;
+// The sound engine (Web Audio) is made and started only inside a tap the browser counts as
+// one (SOUND_TAPS: on iOS a finger lifting, a click or a key, not a finger touching down);
+// Safari keeps one made or started outside such a tap stopped, even after later taps. If
+// one has still not started SOUND_RETRY ms after a tap asked it to, the next tap replaces
+// it with a new one.
+const SOUND_TAPS=['pointerup','touchend','click','keydown'],SOUND_RETRY=600;
+let soundSessionSet=false,soundAsked=0;
 function unlock(){
   if(!enabled)return;
+  const Engine=window.AudioContext||window.webkitAudioContext;
+  if(!Engine||(audio&&audio.state==='running'))return;
+  const now=performance.now();
+  if(audio&&now-soundAsked<SOUND_RETRY)return;
+  if(audio){try{audio.close()}catch{}audio=null;soundStats.remade++}
   // Sound plays even with a phone's silent switch on, like the music (iOS 17 and later).
-  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
-  const Audio=window.AudioContext||window.webkitAudioContext;
-  if(Audio){if(!audio){
-    audio=new Audio();effectsBus=audio.createGain();effectsBus.gain.value=1.85;
-    const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-8;
-    effectsBus.connect(limiter);limiter.connect(audio.destination);
-    loadSampleBuffers();
-  }if(audio.state!=='running'){
-    audio.resume().catch(()=>{});
-    // iOS lets sound out of a page only after it has played something inside a tap: one
-    // silent sample.
-    try{const quiet=audio.createBufferSource();quiet.buffer=audio.createBuffer(1,1,22050);quiet.connect(audio.destination);quiet.start(0)}catch{}
-  }}
+  if(!soundSessionSet){soundSessionSet=true;try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}}
+  audio=new Engine();effectsBus=audio.createGain();effectsBus.gain.value=1.85;
+  const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-8;
+  effectsBus.connect(limiter);limiter.connect(audio.destination);
+  soundAsked=now;soundStats.starts++;
+  audio.resume().catch(e=>{soundStats.error='resume: '+(e&&e.name||e)});
+  // iOS lets sound out of a page only after it has played something inside a tap: one
+  // silent sample.
+  try{const quiet=audio.createBufferSource();quiet.buffer=audio.createBuffer(1,1,22050);quiet.connect(audio.destination);quiet.start(0)}catch{}
+  loadSampleBuffers();
 }
-// A phone counts only some events as a tap that may start sound (on iOS a finger lifting,
-// not touching down), so every kind of tap anywhere on the page tries.
-for(const type of ['pointerdown','pointerup','touchend','click','keydown'])
-  document.addEventListener(type,unlock,{capture:true,passive:true});
+for(const type of SOUND_TAPS)
+  document.addEventListener(type,()=>{soundStats.taps++;unlock()},{capture:true,passive:true});
 function tone(freq,end,length,volume,type='sine',delay=0){
   if(!audio||!enabled)return;
   const time=audio.currentTime+delay,osc=audio.createOscillator(),gain=audio.createGain();
@@ -141,7 +148,7 @@ for(const file of ['cast.wav','bubble_02.ogg','splash_03.ogg',...STONE_KNOCKS,..
 // <audio> elements as before. At most SAMPLE_VOICES of one sound at a time.
 // A browser that cannot read Ogg here (older iPhones) gets the WAV copy in sounds/wav/.
 const sampleBuffers=new Map(),sampleVoices=new Map(),SAMPLE_VOICES=4;
-const soundStats={decoded:0,wav:0,failed:[],webAudio:0,element:0,last:''};
+const soundStats={decoded:0,wav:0,failed:[],webAudio:0,element:0,last:'',taps:0,starts:0,remade:0,error:''};
 let samplesRequested=false;
 function decodeSample(path){
   return fetch(path).then(r=>r.ok?r.arrayBuffer():Promise.reject(r.status))
@@ -183,7 +190,7 @@ function playSample(file,volume,rate=1){
   }
   clip.currentTime=0;clip.volume=Math.min(1,volume);
   clip.preservesPitch=false;clip.playbackRate=rate;
-  clip.play().catch(()=>{});
+  clip.play().catch(e=>{soundStats.error='element: '+(e&&e.name||e)});
 }
 document.querySelector('#sound').onclick=()=>{
   enabled=!enabled;unlock();
@@ -210,7 +217,9 @@ if(new URLSearchParams(location.search).has('sound-check')){
     line.textContent=`context: ${audio?audio.state:'none'}  session: ${navigator.audioSession?navigator.audioSession.type:'n/a'}  ogg: ${ogg}
 decoded: ${soundStats.decoded}/${samplePools.size} (wav ${soundStats.wav})  failed: ${soundStats.failed.join(', ')||'none'}
 played: web audio ${soundStats.webAudio}, element ${soundStats.element}  last: ${soundStats.last||'-'}
-effects: ${enabled?'on':'off'}  music: ${musicEnabled?(soundtrack.paused?'paused':'playing'):'off'}`;
+effects: ${enabled?'on':'off'}  music: ${musicEnabled?(soundtrack.paused?'paused':'playing'):'off'}
+taps: ${soundStats.taps}  engines: ${soundStats.starts} (replaced ${soundStats.remade})  error: ${soundStats.error||'none'}
+${(navigator.userAgent.match(/OS [0-9_]+|Version.[0-9.]+|Chrome.[0-9]+/g)||[]).join(' ')}`;
   },400);
 }
 // New stones come from the four smallest tiers, as the Watermelon Game drops its smallest fruits.
@@ -369,9 +378,9 @@ canvas.onpointerdown=e=>{
   if(blocked()||!e.isPrimary)return;
   if(e.pointerType==='mouse'){
     if(e.button!==0||ready)return;
-    unlock();playMusic();aim=position(e);cast();return;
+    playMusic();aim=position(e);cast();return;
   }
-  unlock();playMusic();
+  playMusic();
   dragging=e.pointerId;pendingCast=false;aim=position(e);
   try{canvas.setPointerCapture(e.pointerId)}catch{}
 };
@@ -1548,7 +1557,7 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=4';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=5';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
