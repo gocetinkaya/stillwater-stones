@@ -16,7 +16,7 @@ const widths = [38,50,65,84,109,141,183,237,308].map(w=>Math.round(w*STONE_SCALE
 // world through py(); ipy() goes back. Stones, plants and other sprites keep their size.
 const BG_STRETCH = 1.25, BG_ANCHOR = 900;
 const py = y => BG_ANCHOR+(y-BG_ANCHOR)*BG_STRETCH, ipy = y => BG_ANCHOR+(y-BG_ANCHOR)/BG_STRETCH;
-// W, H: the lake picture (the band of art/lake-still.jpg the video shows) in picture units. The stone is held a little
+// W, H: the lake picture (art/lake.webp) in picture units. The stone is held a little
 // closer to the risen water than before (100 instead of 111), which leaves room for it under
 // the scores on a desktop screen.
 const W = 1672, H = 941, water = py(381), origin = {x:835,y:water-100};
@@ -71,21 +71,12 @@ try { best=Number(localStorage.stillwaterBest)||0 } catch {}
 const loadImage = src => new Promise((resolve,reject)=>{
   const image=new Image(); image.onload=()=>resolve(image); image.onerror=reject; image.src=src;
 });
-// BG is the picture's pixels per world unit, so sources are read in its scale.
+// Desktops (a fine pointer) get the background at twice the resolution; phones keep the
+// lighter one. BG is the picture's pixels per world unit, so sources are read in its scale.
+// (From 3 to 4 December 2026 the background was another picture with a looping video of the
+// lake; both were taken out, the video to lighten the game on phones.)
+const BG_HQ=matchMedia('(pointer: fine)').matches;
 let BG=1;
-// The background: art/lake-still.jpg, one tall still picture, and art/lake-loop.mp4, a
-// looping video of the band a desktop screen shows (the lake, picture rows 0..LAKE_ROWS),
-// which sits LAKE_STILL_TOP rows down the still. The still gives the sky above the video
-// and the depths under it (on tall screens), and stands in for the video until it plays.
-// The video keeps its moving light on the floor; only its last LAKE_FADE rows melt softly
-// into the still (lakeFade: those rows of the still, fading in towards the bottom).
-// The still above the video melts into it the same way over LAKE_FADE_TOP rows (lakeFadeTop).
-const LAKE_STILL_TOP=955,LAKE_ROWS=940,LAKE_FADE=120,LAKE_FADE_TOP=90;
-let lakeFadeTop;
-// The water effects read the lake hundreds of times a frame, and reading a video is far
-// slower than reading a canvas: the video is copied once a frame into lakeFrame (while it
-// plays, or until a first frame is in), and everything reads that.
-let lakeVideo, lakeStill, lakeFade, lakeFrame, lakeFrameShown=false;
 let lake, lakeTop, lakeBottom, foamA, foamB, sprites, models, gullSheet, distantFish, closeFish, channelMask, heldAngle, splashSheet, bubbleSheet, popSheet;
 // The sound engine (Web Audio) is made and started only inside a tap the browser counts as
 // one (SOUND_TAPS: on iOS a finger lifting, a click or a key, not a finger touching down);
@@ -999,14 +990,14 @@ function drawSplashes(t){
     ctx.restore();
   }
 }
-// The background is one tall picture in three pieces that meet row for row, cut from the
-// still: lakeTop (LAKE_STILL_TOP rows above y=0), lake (the video, y 0..LAKE_ROWS) and
-// lakeBottom (under it, to H+BOTTOM). Each screen shows a band of it, as wide as
+// The background is one tall picture in three pieces that meet row for row:
+// art/lake-top.webp (979 rows above y=0), art/lake.webp (the lake, y 0..H) and
+// art/lake-bottom.webp (BOTTOM rows under it). Each screen shows a band of it, as wide as
 // the picture when that leaves the play area room (desktop), centred on the picture's
 // middle and moved only as far as needed to keep the play area in view. Play happens in
 // the same place everywhere, so the game is the same on every screen.
-const BOTTOM = 955;
-const SKY_TOP = -LAKE_STILL_TOP;
+const BOTTOM = 480;
+const SKY_TOP = -979;
 // Screens taller than the whole picture stretch only the open sky above SKY_FOLD (clouds,
 // no cliffs), gently near the fold and more towards the top.
 const SKY_FOLD = -600, SKY_STRETCH_MAX = 2;
@@ -1050,7 +1041,7 @@ function skyCanvas(){
 // The average colour of the picture's very last two rows, to carry the depths on below it.
 // Measured once from each picture and written down: reading pixels back from the picture
 // is refused when the game is opened as a file, which stopped every frame on tall screens.
-function depthColour(){return 'rgb(49,47,35)'}
+function depthColour(){return BG>1?'rgb(12,46,55)':'rgb(11,45,53)'}
 function drawSky(){
   if(ipy(view.top)>=-.5)return;
   const c=skyCanvas();
@@ -1157,17 +1148,11 @@ function draw(){
   // The picture and the water painted from it are drawn in picture rows, stretched.
   ctx.save();ctx.translate(0,BG_ANCHOR*(1-BG_STRETCH));ctx.scale(1,BG_STRETCH);
   drawSky();
-  // The video once it has a frame to show; until then (or if it never plays) the still.
-  if(lakeVideo&&lakeVideo.readyState>=2&&(!lakeVideo.paused||!lakeFrameShown)){
-    lakeFrame.getContext('2d').drawImage(lakeVideo,0,0,W,LAKE_ROWS);lakeFrameShown=true;
-  }
-  lake=lakeFrameShown?lakeFrame:lakeStill;
-  ctx.drawImage(lake,0,0,W,LAKE_ROWS);
+  ctx.drawImage(lake,0,0,W,H);
   const viewBottom=ipy((h-view.y)/s);
-  if(viewBottom>LAKE_ROWS)ctx.drawImage(lakeBottom,0,LAKE_ROWS,W,lakeBottom.height/BG);
+  if(viewBottom>H)ctx.drawImage(lakeBottom,0,H,W,lakeBottom.height/BG);
   if(viewBottom>H+BOTTOM){ctx.fillStyle=depthColour();ctx.fillRect(-view.x/s,H+BOTTOM-.5,w/s,viewBottom-H-BOTTOM+1)}
   drawWater(seconds);
-  if(lake===lakeFrame){ctx.drawImage(lakeFade,0,LAKE_ROWS-LAKE_FADE,W,LAKE_FADE);ctx.drawImage(lakeFadeTop,0,0,W,LAKE_FADE_TOP)}
   ctx.restore();
   drawHeldReflection(seconds);
   ctx.save();ctx.clip(waterMask);drawGlints(seconds);ctx.restore();
@@ -1191,8 +1176,11 @@ function draw(){
   // a fast stone drags down behind it.
   drawCavities(seconds);
   drawShards();
-  frostReady=false;if(stones.some(b=>b.tier)||(!ready&&!over&&current))takeFrost();
-  for(const b of stones){paintStone(b.position.x,b.position.y,b.tier,b.angle,b);paintBounce(b,bounce.on.get(b));clearEdges(b.position.x,b.position.y,b.tier,b.angle);rimLight(b.position.x,b.position.y,b.tier,b.angle)}
+  frostReady=false;
+  if(stones.some(b=>b.tier)||(!ready&&!over&&current)){
+    if(!PHONE||!frostTaken||++frostAge>=FROST_EVERY_PHONE){takeFrost();frostAge=0}else frostReady=true;
+  }
+  for(const b of stones){paintStone(b.position.x,b.position.y,b.tier,b.angle,b);paintBounce(b,bounce.on.get(b));clearEdges(b.position.x,b.position.y,b.tier,b.angle,b);rimLight(b.position.x,b.position.y,b.tier,b.angle)}
   drawBubbles(seconds,true);
   drawRipples(seconds);
   drawSplashes(seconds);
@@ -1454,13 +1442,16 @@ async function prepareShadedStones(kinds,first){
 // FROST_EDGE_DEPTH of the stone's smaller side inside it, so the middle stays as it is.
 const FROST_ALPHA=.8,FROST_SCALE=1/8,FROST_BLUR=1.5,FROST_EDGE=.45,FROST_EDGE_DEPTH=.12;
 const frost=document.createElement('canvas'),frostCtx=frost.getContext('2d');
-let frostReady=false;
+let frostReady=false,frostTaken=false,frostAge=0,frostGeneration=0;
+// A phone takes the blurred copy only every FROST_EVERY_PHONE frames and uses the last one
+// in between: the water behind the stones moves slowly, and copying the frame is costly there.
+const FROST_EVERY_PHONE=3;
 function takeFrost(){
   const w=Math.max(1,Math.round(canvas.width*FROST_SCALE)),h=Math.max(1,Math.round(canvas.height*FROST_SCALE));
   if(frost.width!==w||frost.height!==h){frost.width=w;frost.height=h}
   frostCtx.filter='blur('+FROST_BLUR+'px)';frostCtx.imageSmoothingQuality='high';
   frostCtx.clearRect(0,0,w,h);frostCtx.drawImage(canvas,0,0,w,h);frostCtx.filter='none';
-  frostReady=true;
+  frostReady=frostTaken=true;frostGeneration++;
 }
 function paintStone(x,y,t,angle,holder){
   if(!t||!frostReady)return paint(x,y,t,angle,holder);
@@ -1484,16 +1475,26 @@ function edgeMask(t){
 }
 // Clears a painted glass stone towards its rim (see FROST_EDGE).
 const edgeTmp=document.createElement('canvas'),edgeCtx=edgeTmp.getContext('2d');
-function clearEdges(x,y,t,angle){
+// A phone keeps each stone's clear rim (holder.edgeCache) until the frosted view is taken
+// again or the stone moves or turns.
+function clearEdges(x,y,t,angle,holder){
   if(!t||!frostReady)return;
   const m=models[t],d=pixelScale(),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+2;
   const cx=d*(view.sx*x+view.x),cy=d*(view.sy*y+view.y),bx=Math.floor(cx-half),by=Math.floor(cy-half),size=2*half;
-  if(edgeTmp.width<size||edgeTmp.height<size)edgeTmp.width=edgeTmp.height=size;
-  const g=edgeCtx;g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
+  let tmp=edgeTmp,g=edgeCtx;
+  if(PHONE&&holder){
+    const key=frostGeneration+'|'+t+'|'+bx+'|'+by+'|'+size+'|'+Math.round(angle*120);
+    let c=holder.edgeCache;
+    if(!c){c=holder.edgeCache={key:'',canvas:document.createElement('canvas')};c.ctx=c.canvas.getContext('2d')}
+    if(c.canvas.width<size||c.canvas.height<size)c.canvas.width=c.canvas.height=size;
+    if(c.key===key){ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(c.canvas,0,0,size,size,bx,by,size,size);ctx.restore();return}
+    c.key=key;tmp=c.canvas;g=c.ctx;
+  }
+  if(tmp.width<size||tmp.height<size)tmp.width=tmp.height=size;g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
   g.drawImage(frost,-bx,-by,canvas.width,canvas.height);
   g.globalCompositeOperation='destination-in';g.setTransform(q,0,0,q,cx-bx,cy-by);g.rotate(angle);
   g.drawImage(edgeMask(t),-m.center.x,-m.center.y,widths[t],m.height);
-  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(edgeTmp,0,0,size,size,bx,by,size,size);ctx.restore();
+  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(tmp,0,0,size,size,bx,by,size,size);ctx.restore();
 }
 // Rim light: a thin line of light along each stone's edge on the side facing the light
 // (from the upper left, RIM_DIR) only, added onto the stone so it shines, and fading slowly
@@ -1572,7 +1573,7 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=6';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=8';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
@@ -1582,43 +1583,13 @@ function loadLateStones(){
     for(const b of [...stones,heldBody])if(b&&kinds.includes(String(b.tier))){b.litCache=null;b.bounceCache=null}
   })().catch(e=>{console.error(e);lateStones=null}));
 }
-// The splash and the bubble burst were tinted for the painted lake; against the video's
-// clear water they read too blue, so they are taken most of the way to white (WHITEN).
-const WHITEN='saturate(.3) brightness(1.2)';
-function whiten(im){const c=document.createElement('canvas');c.width=im.width;c.height=im.height;const g=c.getContext('2d');g.filter=WHITEN;g.drawImage(im,0,0);return c}
 async function start(){
   const popLoading=loadImage('art/bubble-pop.webp');
-  const images=await Promise.all([loadImage('art/lake-still.jpg'),loadImage('art/gulls.webp'),loadImage('art/fish-distant.webp'),loadImage('art/fish-close.webp'),loadImage('art/fish-channel.png'),loadImage('art/splash.webp'),loadImage('art/seaweed.webp'),loadImage('art/seaweed-near.webp'),loadImage('art/bubbles.webp'),null,null,loadImage('art/foam-a.webp'),loadImage('art/foam-b.webp'),
+  const images=await Promise.all([loadImage(BG_HQ?'art/lake-hq.webp':'art/lake.webp'),loadImage('art/gulls.webp'),loadImage('art/fish-distant.webp'),loadImage('art/fish-close.webp'),loadImage('art/fish-channel.png'),loadImage('art/splash.webp'),loadImage('art/seaweed.webp'),loadImage('art/seaweed-near.webp'),loadImage('art/bubbles.webp'),loadImage(BG_HQ?'art/lake-top-hq.webp':'art/lake-top.webp'),loadImage(BG_HQ?'art/lake-bottom-hq.webp':'art/lake-bottom.webp'),loadImage('art/foam-a.webp'),loadImage('art/foam-b.webp'),
     ...names.map((_,i)=>SHADED[i]?(SHADED_ART[i]?loadImage(SHADED_ART[i].albedo):null):loadImage('art/'+i+'.webp')),...names.map((_,i)=>SHADED[i]?null:loadImage('art/lit-'+i+'.webp')),...names.map((_,i)=>SHADED[i]?null:loadImage('art/facing-'+i+'.webp'))]);
   [lake,gullSheet,distantFish,closeFish,channelMask,splashSheet,weedSheet,nearWeedSheet,bubbleSheet,lakeTop,lakeBottom,foamA,foamB]=images;
-  popSheet=whiten(await popLoading);splashSheet=whiten(splashSheet);
-  // The still cut in three: the sky above the video, the video's own band, the depths.
-  const still=lake,cut=(y,h)=>{const c=document.createElement('canvas');c.width=W;c.height=h;c.getContext('2d').drawImage(still,0,y,W,h,0,0,W,h);return c};
-  lakeTop=cut(0,LAKE_STILL_TOP);lakeStill=lake=cut(LAKE_STILL_TOP,LAKE_ROWS);lakeBottom=cut(LAKE_STILL_TOP+LAKE_ROWS,still.height-LAKE_STILL_TOP-LAKE_ROWS);
-  lakeFade=cut(LAKE_STILL_TOP+LAKE_ROWS-LAKE_FADE,LAKE_FADE);
-  {const g=lakeFade.getContext('2d'),fade=g.createLinearGradient(0,0,0,LAKE_FADE);
-    // Eased: the still comes in slowly at first, then takes over.
-    for(let i=0;i<=8;i++){const u=i/8;fade.addColorStop(u,'rgba(0,0,0,'+(u*u*(3-2*u))+')')}
-    g.globalCompositeOperation='destination-in';g.fillStyle=fade;g.fillRect(0,0,W,LAKE_FADE)}
-  lakeFadeTop=cut(LAKE_STILL_TOP,LAKE_FADE_TOP);
-  {const g=lakeFadeTop.getContext('2d'),fade=g.createLinearGradient(0,0,0,LAKE_FADE_TOP);
-    for(let i=0;i<=8;i++){const u=i/8;fade.addColorStop(u,'rgba(0,0,0,'+(1-u*u*(3-2*u))+')')}
-    g.globalCompositeOperation='destination-in';g.fillStyle=fade;g.fillRect(0,0,W,LAKE_FADE_TOP)}
-  lakeVideo=document.createElement('video');
-  Object.assign(lakeVideo,{muted:true,loop:true,playsInline:true,autoplay:true,preload:'auto',src:'art/lake-loop.mp4'});
-  // In the page, under the canvas that covers it: a browser may pause a silent video it
-  // counts as unseen (one outside the page or off the screen).
-  lakeVideo.setAttribute('aria-hidden','true');
-  Object.assign(lakeVideo.style,{position:'fixed',inset:'0',width:'100%',height:'100%',objectFit:'cover',zIndex:'-1',pointerEvents:'none'});
-  document.body.prepend(lakeVideo);
-  lakeFrame=document.createElement('canvas');lakeFrame.width=W;lakeFrame.height=LAKE_ROWS;
-  lakeVideo.play().catch(()=>{});
-  // Browsers pause a video in a hidden page and may not start it again, and some refuse to
-  // play it before a tap: it is started again whenever the page shows, on every tap, and
-  // every second while the page is in view.
-  const resume=()=>{if(lakeVideo.paused&&!document.hidden)lakeVideo.play().catch(()=>{})};
-  document.addEventListener('visibilitychange',resume);addEventListener('pointerdown',resume);setInterval(resume,1000);
-  BG=1;surfCanvas.width=W*BG;surfCanvas.height=158*BG;
+  popSheet=await popLoading;
+  BG=lake.width/W;surfCanvas.width=W*BG;surfCanvas.height=158*BG;
   sprites=images.slice(13,13+names.length);litStones=images.slice(13+names.length,13+2*names.length);facing=images.slice(13+2*names.length);
   for(const t of SHADED_LATE)if(!SHADED_ART[t])standInShaded(t);
   await prepareShadedStones(Object.keys(SHADED).filter(t=>SHADED_ART[t]),true);
@@ -1645,8 +1616,10 @@ async function start(){
     requestAnimationFrame(frame);
     try{acc+=Math.min(80,now-prev);prev=now;while(acc>=1000/60){step();acc-=1000/60}
       // The game moves 60 times a second, so it is drawn at most that often: a 120 Hz
-      // screen would otherwise draw every picture twice.
-      if(now-lastDraw>=1000/60-3){const t0=performance.now();draw();lastDraw=now;watchSpeed(now,performance.now()-t0)}}
+      // screen would otherwise draw every picture twice. On a phone, while nothing in the
+      // game moves fast (calm()), it is drawn CALM_FPS times a second, which keeps it cooler.
+      const quiet=PHONE&&calm();
+      if(now-lastDraw>=1000/(quiet?CALM_FPS:60)-3){const t0=performance.now();draw();lastDraw=now;watchSpeed(now,performance.now()-t0,quiet)}}
     catch(e){if(!reported){reported=true;console.error(e)}acc=0;if(ctx.reset)ctx.reset()}
   }
   // If the browser drops the canvases' contents (GPU memory runs short, a driver resets),
@@ -1658,17 +1631,35 @@ async function start(){
 // falling behind (most of SPEED_WINDOW frames come later than SPEED_SLOW ms after the one
 // before) it draws with fewer pixels, one step of RENDER_SCALES at a time, and stays there
 // for the rest of the visit. With ?perf in the address a line shows the frame rate.
-const RENDER_SCALES=[2,1.5,1.25],SPEED_WINDOW=120,SPEED_SLOW=21;
-let renderScale=RENDER_SCALES[0],speedLog=[],speedLast=0,perfLine=null,drawTimes=[];
+// A phone (a touch pointer) starts a step down, at 1.5, and may go down to 1.
+const PHONE=matchMedia('(pointer: coarse)').matches;
+const RENDER_SCALES=[2,1.5,1.25,1],SPEED_WINDOW=120,SPEED_SLOW=21;
+let renderScale=RENDER_SCALES[PHONE?1:0],speedLog=[],speedLast=0,perfLine=null,drawTimes=[],drawGaps=[],perfShown=0,lastSlow=0;
 const pixelScale=()=>Math.min(devicePixelRatio,renderScale);
-function watchSpeed(now,drawMs){
+// ?perf=deep: the line shows each drawing step's cost instead (see below).
+const deepPerf=new URLSearchParams(location.search).get('perf')==='deep';
+// Calm: no throw being aimed, no stone moving fast, no splash, burst or spark under way.
+// CALM_FPS: how often a phone draws then.
+const CALM_FPS=30;
+function calm(){
+  if(aim||dragging!==null||pendingCast||splashes.length||bursts.length||shards.length)return false;
+  for(const b of stones)if(b.speed>.6)return false;
+  return true;
+}
+function watchSpeed(now,drawMs,quiet){
   const gap=now-speedLast;speedLast=now;
-  if(perfLine){drawTimes.push(drawMs);if(drawTimes.length>60)drawTimes.shift()}
-  // Only while playing in view: not while hidden, loading, behind a window, or after a pause.
-  if(document.hidden||gap>200||!startTap.hidden||blocked()){speedLog=[];return}
+  if(perfLine&&!deepPerf){
+    drawTimes.push(drawMs);drawGaps.push(gap);if(drawTimes.length>60){drawTimes.shift();drawGaps.shift()}
+    if(now-perfShown>1000){
+      perfShown=now;const mean=a=>a.reduce((x,y)=>x+y,0)/Math.max(1,a.length);
+      perfLine.textContent=`${(1000/mean(drawGaps)).toFixed(0)} fps${quiet?' calm':''}  draw ${mean(drawTimes).toFixed(1)} ms  scale ${pixelScale()}  slow ${Math.round(lastSlow*100)}%`;
+    }
+  }
+  // Only while playing in view at the full rate: not while hidden, loading, behind a window,
+  // after a pause, drawing calm frames or measuring step by step (the waiting is slow itself).
+  if(deepPerf||quiet||document.hidden||gap>200||!startTap.hidden||blocked()){speedLog=[];return}
   speedLog.push(gap);if(speedLog.length<SPEED_WINDOW)return;
-  const slow=speedLog.filter(g=>g>SPEED_SLOW).length/speedLog.length,average=speedLog.reduce((a,b)=>a+b)/speedLog.length;
-  if(perfLine){const d=drawTimes.reduce((a,b)=>a+b,0)/Math.max(1,drawTimes.length);perfLine.textContent=`${(1000/average).toFixed(0)} fps  draw ${d.toFixed(1)} ms  scale ${pixelScale()}  slow ${Math.round(slow*100)}%`}
+  const slow=lastSlow=speedLog.filter(g=>g>SPEED_SLOW).length/speedLog.length;
   speedLog=[];
   const i=RENDER_SCALES.indexOf(renderScale);
   if(slow>.6&&i<RENDER_SCALES.length-1&&devicePixelRatio>RENDER_SCALES[i+1])renderScale=RENDER_SCALES[i+1];
@@ -1678,13 +1669,41 @@ if(new URLSearchParams(location.search).has('perf')){
   perfLine.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;margin:0;padding:6px 8px;background:#000c;color:#fff;font:12px monospace;pointer-events:none';
   perfLine.textContent='measuring';document.body.append(perfLine);
 }
+// ?perf=deep: each drawing step's real cost, the graphics chip's work included. Before and
+// after each step the page waits for everything drawn so far (reading one pixel back), and
+// the line lists the costliest steps in ms a frame. The waiting slows the game itself.
+if(deepPerf){
+  const total={},calls={};let frames=0,since=performance.now();
+  const wait=()=>{try{ctx.getImageData(0,0,1,1)}catch{}};
+  for(const name of ['drawSky','drawLake','drawWater','drawHeldReflection','drawGlints','drawFoam','drawHeldGlow','drawWeeds','drawSwimmer','drawGulls','drawDangerLine','drawBubbles','drawShadow','bounceLights','burstLights','drawGroundBounce','drawMoonHalo','drawBursts','drawCavities','drawShards','takeFrost','paintStone','paintShaded','paintBounce','clearEdges','rimLight','drawRipples','drawSplashes','drawPops','drawAim','drawAimArrow','paintSeaLight','drawMoonGlints','drawSwimmer','drawUnderwaterTint','drawTallies','step']){
+    const f=window[name];if(typeof f!=='function')continue;
+    window[name]=function(...a){wait();const t0=performance.now();try{return f.apply(this,a)}finally{wait();total[name]=(total[name]||0)+performance.now()-t0;calls[name]=(calls[name]||0)+1}};
+  }
+  const draw0=window.draw;
+  window.draw=function(...a){draw0.apply(this,a);frames++;
+    const now=performance.now();if(now-since<2000||!perfLine)return;
+    const top=Object.entries(total).sort((x,y)=>y[1]-x[1]).slice(0,12).map(([k,v])=>k+' '+(v/frames).toFixed(1)+(k==='paintStone'||k==='paintShaded'?' x'+(calls[k]/frames).toFixed(1):'')).join('\n');
+    perfLine.textContent=(frames*1000/(now-since)).toFixed(0)+' fps measuring  scale '+pixelScale()+'\n'+top;
+    since=now;frames=0;for(const k in total){total[k]=0;calls[k]=0}
+  };
+}
 function rebuildCaches(){
   skyCache=null;skyCacheA=-1;foamCanvas=null;
   ringTexture=makeRingTexture();glintSprite=makeGlintSprite();glazeGulls();prepareWeeds();
   for(const m of models){m.lastPhase=-1;const c=document.createElement('canvas');c.width=m.light.width;c.height=m.light.height;m.light=c}
-  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null}}
+  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null;b.edgeCache=null}}
 }
 start().then(()=>{
+  // A page opened with a touch pointer (a phone, or a desktop browser emulating one) starts
+  // on the lighter background; once a mouse takes over it switches to the sharp one.
+  const fine=matchMedia('(pointer: fine)');
+  if(!BG_HQ)fine.addEventListener('change',function upgrade(e){
+    if(!e.matches)return;fine.removeEventListener('change',upgrade);
+    Promise.all(['art/lake-hq.webp','art/lake-top-hq.webp','art/lake-bottom-hq.webp'].map(loadImage)).then(([l,t,b])=>{
+      lake=l;lakeTop=t;lakeBottom=b;BG=lake.width/W;surfCanvas.width=W*BG;surfCanvas.height=158*BG;
+      skyCache=null;skyCacheA=-1;
+    }).catch(console.error);
+  });
 }).catch(e=>{document.querySelector('#hint').textContent='Lake artwork could not load.';console.error(e)});
 function edgeAt(bank,y){
   for(let i=1;i<bank.length;i++){
@@ -1722,10 +1741,24 @@ function surfaceSway(y,t){
   const near=Math.max(0,(y-292)/89),fade=1-Math.max(0,Math.min(1,(y-352)/24));
   return 4.2*near**1.3*fade*(.65*Math.sin(y*.45-t*2.6)+.35*Math.sin(y*.17+t*1.7));
 }
-const SWAY_EDGE=40,SWAY_SLICES=5;
+const SWAY_EDGE=40;
+// UNDER_ROWS: the rows of each band of water under the surface and the slices it eases off
+// in, [desktop, phone]: a phone's small, dense screen does not show the difference, and
+// draws about a fifth as many pieces.
+const UNDER_ROWS=[[8,5],[24,2]];
+// FISH_PIECES: the distant fish's columns (of 320) and rows (of 96) a piece, [desktop, phone].
+const FISH_PIECES=[[8,4],[16,8]];
+// The span of world columns the screen shows, with pad columns to spare on either side
+// (on a phone the basin only, on a desktop the whole picture).
+function shownColumns(pad){
+  if(!view)return [0,W];
+  return [Math.max(0,-view.x/view.sx-pad),Math.min(W,(canvas.clientWidth-view.x)/view.sx+pad)];
+}
 function drawWater(t){
   const R=BG;surfCtx.clearRect(0,0,surfCanvas.width,surfCanvas.height);
-  for(let x=0;x<W;x+=7){
+  // Only what the screen shows is drawn (the sway moves rows a few px at most).
+  const [shownLo,shownHi]=shownColumns(12),from=Math.floor(shownLo/7)*7,to=Math.min(W,Math.ceil((shownHi-from)/7)*7+from);
+  for(let x=from;x<to;x+=7){
     const strip=Math.min(7,W-x),crest=397+swell(x+strip/2,t);
     surfCtx.drawImage(lake,x*R,292*R,strip*R,105*R,x*R,0,(strip+.2)*R,(crest-292)*R);
     surfCtx.drawImage(lake,x*R,397*R,strip*R,53*R,x*R,(crest-292)*R,(strip+.2)*R,(450-crest+.3)*R);
@@ -1733,17 +1766,18 @@ function drawWater(t){
   ctx.save();ctx.clip(waterMaskPic);
   for(let y=292;y<450;y+=2){
     const shift=surfaceSway(y,t);
-    ctx.drawImage(surfCanvas,0,(y-292)*R,W*R,2*R,shift,y,W,2.25);
+    ctx.drawImage(surfCanvas,from*R,(y-292)*R,(to-from)*R,2*R,from+shift,y,to-from,2.25);
   }
   // Below the surface the water sways sideways, but only between the rock faces (the
   // collision outline): the rocks stay put. Each row is drawn between the two faces, and
   // over the last SWAY_EDGE px towards either face the sway eases off to nothing in a few
   // narrow slices, so the moving water meets the still rock without a seam.
-  for(let y=450;y<H;y+=8){
-    const shift=underwaterShift(py(y+4),t);if(!shift)continue;
-    const lo=edgeAt(LEFT_PIC,y+4),hi=edgeAt(RIGHT_PIC,y+4),step=SWAY_EDGE/SWAY_SLICES;
-    const row=(x0,x1,k)=>{if(x1>x0)ctx.drawImage(lake,(x0-shift*k)*R,y*R,(x1-x0)*R,8*R,x0,y,x1-x0+.25,8.25)};
-    for(let i=0;i<SWAY_SLICES;i++){const k=(i+.5)/SWAY_SLICES;row(lo+i*step,lo+(i+1)*step,k);row(hi-(i+1)*step,hi-i*step,k)}
+  const [rows,slices]=UNDER_ROWS[PHONE?1:0];
+  for(let y=450;y<H;y+=rows){
+    const shift=underwaterShift(py(y+rows/2),t);if(!shift)continue;
+    const lo=edgeAt(LEFT_PIC,y+rows/2),hi=edgeAt(RIGHT_PIC,y+rows/2),step=SWAY_EDGE/slices;
+    const row=(x0,x1,k)=>{x0=Math.max(x0,shownLo);x1=Math.min(x1,shownHi);if(x1>x0)ctx.drawImage(lake,(x0-shift*k)*R,y*R,(x1-x0)*R,rows*R,x0,y,x1-x0+.25,rows+.25)};
+    for(let i=0;i<slices;i++){const k=(i+.5)/slices;row(lo+i*step,lo+(i+1)*step,k);row(hi-(i+1)*step,hi-i*step,k)}
     row(lo+SWAY_EDGE,hi-SWAY_EDGE,1);
   }
   ctx.restore();
@@ -1839,10 +1873,12 @@ function drawFoam(t){
     if(alpha<=.01)continue;
     const iw=img.width,ih=img.height,lift=FOAM_DROP*(1-s)-FOAM_SURGE*s,h=FOAM_HEIGHT*(.9+.2*s);
     g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,foamCanvas.width,foamCanvas.height);
+    const [shownLo,shownHi]=shownColumns(FOAM_SLICE+12);
     for(const [side,from,to] of [[0,0,l+10],[1,r-10,W]]){
       const len=to-from;
       for(let u=0;u<len;u+=FOAM_SLICE){
         const w=Math.min(FOAM_SLICE,len-u),x=side?to-u-w:from+u,cx=x+w/2;
+        if(x+w<shownLo||x>shownHi)continue;
         // Turned over, the dense edge is on top, so the band hangs across the line with that edge just above it.
         const bottom=lineDisplay(cx,t)+.55*FOAM_HEIGHT+lift,top=bottom-h;
         // Each slice is sheared to follow the slope of the swell across it, so the band stays smooth.
@@ -1868,18 +1904,15 @@ function drawFoam(t){
   drawFoamSpray(t);
 }
 let flight=null, nextFlight=performance.now()/1000+2.5;
-// Opening between the two painted cliffs, including the treetop on the left, down to the
-// far shore (GULL_SHORE, world rows): far birds pass in front of the mountains and forest.
-const GULL_SHORE=150;
+// Opening between the two painted cliffs, including the treetop on the left.
 const skyOpening=new Path2D();
 const rim=[[525,78],[530,91],[528,98],[531,110],[531,123],[533,133],[534,145],[535,158],[537,180],[542,180],[542,171],[545,161],[546,170],[551,180],[1121,180],[1125,166],[1129,151],[1134,143],[1137,129],[1142,115],[1147,105],[1150,94],[1153,78]].map(([x,y])=>[x,py(y)]);
-rim.splice(14,0,[556,GULL_SHORE],[1105,GULL_SHORE]);
 rim.forEach(([x,y],i)=>i?skyOpening.lineTo(x,y):skyOpening.moveTo(x,y));
 skyOpening.closePath();
-// Flights, far off over the lake: most pass low in front of the mountains (y: a band of
-// world rows), small and slow; some a little higher and nearer. A flight is one bird, a
-// few, or now and then (FLOCK.chance) a big loose flock of FLOCK.size birds.
-const GULL_FLIGHTS={far:{y:[20,95],size:[12,17],speed:[20,28],alpha:.8},mid:{y:[-60,15],size:[19,25],speed:[30,38],alpha:.9}};
+// Flights cross the opening low in the sky: most further off (smaller, slower, fainter),
+// some nearer (y: a band of world rows). A flight is one bird, a few, or now and then
+// (FLOCK.chance) a big loose flock of FLOCK.size birds.
+const GULL_FLIGHTS={far:{y:[py(148),py(140)],size:[12,14],speed:[35,41],alpha:.74},mid:{y:[py(128),py(120)],size:[18,22],speed:[48,56],alpha:.86}};
 const FLOCK={chance:.3,size:[10,24],spread:[170,46]};
 function wingFrame(step){const phase=step%14;return phase<=7?phase:14-phase}
 function drawGulls(t){
@@ -1977,11 +2010,12 @@ function drawFish(t,f,near,x,fy,width,beat){
   target.globalAlpha=near?1:.99-.66*f.depth;
   const atlas=near?closeFish:distantFish,sx=f.species%3*320,sy=Math.floor(f.species/3)*160;
   // The tail flexes much more than the head. Keep the source strips contiguous.
-  for(let u=0;u<320;u+=8){
+  const [cols,rowsEach]=near?[8,4]:FISH_PIECES[PHONE?1:0];
+  for(let u=0;u<320;u+=cols){
     const bend=(1-u/320)**2;
     const dy=7*bend*Math.sin(beat+u*.014);
     if(near)strips.drawImage(atlas,sx+u,sy,8,160,u,dy+8,8,160);
-    else target.drawImage(atlas,sx+u,sy,8,160,u-160,dy-80,8.05,160);
+    else target.drawImage(atlas,sx+u,sy,cols,160,u-160,dy-80,cols+.05,160);
   }
   if(near)target.drawImage(closeFishBuffer,0,0,320,176,-160,-88,320,176);
   target.restore();
@@ -1989,9 +2023,9 @@ function drawFish(t,f,near,x,fy,width,beat){
     target.save();target.globalCompositeOperation='destination-in';
     // The mask is traced on the picture, so it is stretched with it.
     target.drawImage(channelMask,-bx,py(0)-by,W,H*BG_STRETCH);target.restore();
-    for(let row=0;row<96;row+=4){
+    for(let row=0;row<96;row+=rowsEach){
       const y=by+row;
-      ctx.drawImage(fishBuffer,0,row,128,4,bx+underwaterShift(y,t),y,128,4.25);
+      ctx.drawImage(fishBuffer,0,row,128,rowsEach,bx+underwaterShift(y,t),y,128,rowsEach+.25);
     }
   }
 }
@@ -2012,20 +2046,8 @@ let NEAR_WEED_PUSH=[120,230];
 // colour: further back it sits higher on the receding floor, smaller and more of the
 // water colour. They sway by a share of their own height, so tall and short ones lean
 // alike. A fixed seed keeps the same garden on every load.
-// shade: the colour the painted plant is multiplied by (darker and greener, like the
-// lake's own kelp in the video); fog: the lake water laid over it, more of it further back.
 const WEED_FLOOR={back:py(655),front:py(800),count:34,seed:7,
-  far:{shade:[96,168,160],fog:[6,98,116,.5],alpha:.9,amp:.42},near:{shade:[128,184,118],fog:[14,104,112,.14],alpha:.95,amp:.48}};
-// The blurred plants in front are one dark green (NEAR_WEED_COLOUR, the user's pick) all the
-// way to their soft edges, so the blur never reads as a lighter rim; a little of the painted
-// light and shade is kept on top (NEAR_WEED_DETAIL, soft-light) so they are not flat cut-outs.
-const NEAR_WEED_COLOUR='#1e4d1d',NEAR_WEED_DETAIL=.3;
-// Multiplies a picture's colours by shade, keeping its outline.
-function shadeSprite(c,shade){
-  const g=c.getContext('2d');g.save();
-  g.globalCompositeOperation='multiply';g.fillStyle='rgb('+shade.map(Math.round).join(',')+')';g.fillRect(0,0,c.width,c.height);
-  g.restore();return g;
-}
+  far:{tint:[8,132,156,.62],alpha:.9,amp:.42},near:{tint:[70,165,168,.4],alpha:.95,amp:.48}};
 function scatterWeeds(){
   let seed=WEED_FLOOR.seed;
   const rand=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
@@ -2040,35 +2062,27 @@ function scatterWeeds(){
   }
   return placed.sort((p,q)=>p.y-q.y);
 }
-// Glaze the feathers a little grey, preserving transparent pixels: white birds vanish
-// against the bright clouds of the lake's sky.
+// Glaze the feathers with the blue of the distant sky, preserving transparent pixels.
 let gullSource;
 function glazeGulls(){
   const glazed=document.createElement('canvas');glazed.width=gullSource.width;glazed.height=gullSource.height;
   const painter=glazed.getContext('2d');painter.drawImage(gullSource,0,0);
-  painter.globalCompositeOperation='source-atop';painter.fillStyle='rgba(78,92,110,.3)';
+  painter.globalCompositeOperation='source-atop';painter.fillStyle='rgba(170,200,233,.24)';
   painter.fillRect(0,0,glazed.width,glazed.height);gullSheet=glazed;
 }
 function prepareWeeds(){
-  const nearSheet=document.createElement('canvas');nearSheet.width=nearWeedSheet.width;nearSheet.height=nearWeedSheet.height;
-  const ng=nearSheet.getContext('2d');ng.fillStyle=NEAR_WEED_COLOUR;ng.fillRect(0,0,nearSheet.width,nearSheet.height);
-  ng.globalCompositeOperation='soft-light';ng.globalAlpha=NEAR_WEED_DETAIL;ng.filter='grayscale(1)';ng.drawImage(nearWeedSheet,0,0);
-  ng.globalCompositeOperation='destination-in';ng.globalAlpha=1;ng.filter='none';ng.drawImage(nearWeedSheet,0,0);
   // The two blurred plants right in front of the camera are placed against the screen
   // edges every frame (drawWeeds), so they never reach over the basin.
-  weeds={near:[{img:nearSheet,rect:NEAR_WEEDS[0],side:-1,y:H+260,h:780,amp:62,flip:1,phase:0,freq:.36},
-                {img:nearSheet,rect:NEAR_WEEDS[1],side:1,y:H+260,h:720,amp:56,flip:-1,phase:2.4,freq:.31}]};
+  weeds={near:[{img:nearWeedSheet,rect:NEAR_WEEDS[0],side:-1,y:H+260,h:780,amp:62,flip:1,phase:0,freq:.36},
+                {img:nearWeedSheet,rect:NEAR_WEEDS[1],side:1,y:H+260,h:720,amp:56,flip:-1,phase:2.4,freq:.31}]};
   weeds.far=[];weeds.mid=[];
   const mix=(p,q,d)=>p+(q-p)*d,{far,near}=WEED_FLOOR;
   for(const {piece,x,y,h,d} of scatterWeeds()){
     const [px,pyy,pw,ph,base]=WEED_PIECES[piece],k=Math.min(1,h*2.2/ph);
     const c=document.createElement('canvas');c.width=Math.max(1,Math.round(pw*k));c.height=Math.max(1,Math.round(ph*k));
     const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(weedSheet,px,pyy,pw,ph,0,0,c.width,c.height);
-    shadeSprite(c,far.shade.map((v,i)=>mix(v,near.shade[i],d)));
-    // Multiplying paints the see-through pixels too: the plant's own outline is cut back out.
-    g.globalCompositeOperation='destination-in';g.drawImage(weedSheet,px,pyy,pw,ph,0,0,c.width,c.height);
-    const fog=far.fog.map((v,i)=>mix(v,near.fog[i],d));
-    g.globalCompositeOperation='source-atop';g.fillStyle='rgba('+fog.slice(0,3).map(Math.round).join(',')+','+fog[3]+')';g.fillRect(0,0,c.width,c.height);
+    const tint=far.tint.map((v,i)=>mix(v,near.tint[i],d));
+    g.globalCompositeOperation='source-atop';g.fillStyle='rgba('+tint.slice(0,3).map(Math.round).join(',')+','+tint[3]+')';g.fillRect(0,0,c.width,c.height);
     // Each plant keeps its own tempo and timing, so they never sway in step.
     (y<py(705)?weeds.far:weeds.mid).push({img:c,rect:[0,0,c.width,c.height,base*k,0],x,y,h,
       amp:mix(far.amp,near.amp,d)*h*(.8+.4*Math.random()),alpha:mix(far.alpha,near.alpha,d),
@@ -2091,8 +2105,8 @@ function drawWeeds(t,layer){
     const [sx,sy,sw,sh,base,pad]=wd.rect,baseY=sh-pad,k=wd.h/(baseY-pad);
     const top=wd.y-baseY*k,dTop=m.d*top+m.f,dBot=m.d*(top+sh*k)+m.f;
     // Bands of a few device pixels: the bend changes slowly up the stem, and the big blurred
-    // plants in front need even fewer, which keeps the draw calls down.
-    const n=Math.max(4,Math.round((dBot-dTop)/(layer==='near'?8:4)));
+    // plants in front need even fewer, which keeps the draw calls down (a phone: twice as tall).
+    const n=Math.max(4,Math.round((dBot-dTop)/((layer==='near'?8:4)*(PHONE?2:1))));
     ctx.save();ctx.globalAlpha=wd.alpha||1;ctx.translate(wd.x,wd.y);ctx.scale(wd.flip,1);
     let prev=Math.round(dTop);
     for(let i=1;i<=n;i++){
@@ -2225,8 +2239,6 @@ function bounceLights(){
 // Glow on the floor and the cliffs, drawn before the stones so they sit on top of it.
 // GROUND_GLOW: its strength.
 const GROUND_GLOW=.6;
-// GROUND_SHADE: how much of the colour the floor's shadow keeps; GROUND_SHADOW: its strength.
-const GROUND_SHADE=.42,GROUND_SHADOW=.8;
 function drawGroundBounce(list){
   if(!list.length)return;
   if(!bankSolid){
@@ -2240,10 +2252,8 @@ function drawGroundBounce(list){
     ctx.save();
     if(l.clip)ctx.clip(bankSolid);
     ctx.translate(l.x,l.y);ctx.scale(l.rx,l.ry);
-    // On the floor the glow is a shadow in the stone's colour: a dark version of it.
-    const c=l.clip?l.rgb:l.rgb.map((v,i)=>Math.round(v*GROUND_SHADE+[10,35,41][i]*.35));
-    const k=Math.min(1,l.k*BOUNCE_STRENGTH)*(l.clip?GROUND_GLOW:GROUND_SHADOW),gr=ctx.createRadialGradient(0,0,0,0,0,1);
-    gr.addColorStop(0,rgba(c,k));gr.addColorStop(.3,rgba(c,k*.65));gr.addColorStop(1,rgba(c,0));
+    const k=Math.min(1,l.k*BOUNCE_STRENGTH)*GROUND_GLOW,gr=ctx.createRadialGradient(0,0,0,0,0,1);
+    gr.addColorStop(0,rgba(l.rgb,k));gr.addColorStop(.3,rgba(l.rgb,k*.65));gr.addColorStop(1,rgba(l.rgb,0));
     ctx.fillStyle=gr;
     // On the floor it is laid on normally: the colour also darkens a light floor a little,
     // so the glow reads partly as the stone's coloured shadow. On the cliffs (clipped to
@@ -2362,17 +2372,26 @@ const headCanvas=document.createElement('canvas'),headCtx=headCanvas.getContext(
 const BOUNCE_HEADROOM=.7;
 const maskCanvas=document.createElement('canvas'),maskCtx=maskCanvas.getContext('2d');
 // The result is kept on the stone and only drawn again when the lights, as seen from the
-// stone, or its turn change; a stone at rest costs one image per frame.
+// stone, or its turn change; a stone at rest costs one image per frame. BOUNCE_STEPS: how
+// fine a change counts, [desktop, phone]: steps of a turn per radian, and px of a light's
+// place and size (a phone draws it again less often while stones move).
+const BOUNCE_STEPS=[[60,1],[24,3]];
+// A phone works a stone's bounced light out again at most every BOUNCE_EVERY_PHONE ms; in
+// between it shows the last one, which turns and moves with the stone.
+const BOUNCE_EVERY_PHONE=70;
 function paintBounce(b,lights){
   if(!lights)return;
   const m=models[b.tier],w=widths[b.tier],h=m.height,q=pixelScale()*view.sx;
   const cw=Math.ceil(w*q),ch=Math.ceil(h*q);
   const cos=Math.cos(-b.angle),sin=Math.sin(-b.angle);
   const local=lights.map(l=>{const dx=l.x-b.position.x,dy=l.y-b.position.y;return {lx:dx*cos-dy*sin,ly:dx*sin+dy*cos,r:l.r,rgb:l.rgb,k:Math.min(1,l.k*BOUNCE_STRENGTH)}});
-  const key=b.tier+'|'+cw+'|'+ch+'|'+Math.round(b.angle*60)+'|'+local.map(l=>Math.round(l.lx)+','+Math.round(l.ly)+','+Math.round(l.r)+','+l.rgb+','+Math.round(l.k*40)).join(';');
+  const [turnSteps,px]=BOUNCE_STEPS[PHONE?1:0];
+  const key=b.tier+'|'+cw+'|'+ch+'|'+Math.round(b.angle*turnSteps)+'|'+local.map(l=>Math.round(l.lx/px)+','+Math.round(l.ly/px)+','+Math.round(l.r/px)+','+l.rgb+','+Math.round(l.k*40)).join(';');
   let cache=b.bounceCache;
-  if(!cache||cache.key!==key){
-    if(!cache){cache=b.bounceCache={key:'',canvas:document.createElement('canvas')}}
+  const now=performance.now();
+  if(!cache||(cache.key!==key&&!(PHONE&&cache.key&&now-cache.at<BOUNCE_EVERY_PHONE&&cache.canvas.width===cw&&cache.canvas.height===ch))){
+    if(!cache){cache=b.bounceCache={key:'',at:0,canvas:document.createElement('canvas')}}
+    cache.at=now;
     const out=cache.canvas;if(out.width!==cw||out.height!==ch){out.width=cw;out.height=ch}
     renderBounce(out.getContext('2d'),m,b.litCache&&b.litCache.tier===b.tier?b.litCache.canvas:m.light,b.tier,local,w,h,cw,ch,q);cache.key=key;
   }
