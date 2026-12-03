@@ -89,12 +89,15 @@ let lakeVideo, lakeStill, lakeFade, lakeFrame, lakeFrameShown=false;
 let lake, lakeTop, lakeBottom, foamA, foamB, sprites, models, gullSheet, distantFish, closeFish, channelMask, heldAngle, splashSheet, bubbleSheet, popSheet;
 function unlock(){
   if(!enabled)return;
+  // Sound plays even with a phone's silent switch on, like the music (iOS 17 and later).
+  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
   const Audio=window.AudioContext||window.webkitAudioContext;
   if(Audio){if(!audio){
     audio=new Audio();effectsBus=audio.createGain();effectsBus.gain.value=1.85;
     const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-8;
     effectsBus.connect(limiter);limiter.connect(audio.destination);
-  }if(audio.state==='suspended')audio.resume().catch(()=>{})}
+    loadSampleBuffers();
+  }if(audio.state!=='running')audio.resume().catch(()=>{})}
 }
 function tone(freq,end,length,volume,type='sine',delay=0){
   if(!audio||!enabled)return;
@@ -123,8 +126,33 @@ for(const file of ['cast.wav','bubble_02.ogg','splash_03.ogg',...STONE_KNOCKS,..
   const clip=new Audio('sounds/'+file);
   clip.preload='auto';samplePools.set(file,[clip]);
 }
+// The effects play through Web Audio once each is fetched and decoded: on iOS an <audio>
+// element playing the music keeps the effects' own <audio> elements silent. Opened as a
+// file (no fetching there), or for a sound the browser cannot decode, they play through
+// <audio> elements as before. At most SAMPLE_VOICES of one sound at a time.
+const sampleBuffers=new Map(),sampleVoices=new Map(),SAMPLE_VOICES=4;
+let samplesRequested=false;
+function loadSampleBuffers(){
+  if(samplesRequested||!audio||location.protocol==='file:')return;
+  samplesRequested=true;
+  for(const file of samplePools.keys())
+    fetch('sounds/'+file).then(r=>r.ok?r.arrayBuffer():Promise.reject(r.status))
+      .then(data=>new Promise((resolve,reject)=>audio.decodeAudioData(data,resolve,reject)))
+      .then(buffer=>sampleBuffers.set(file,buffer)).catch(()=>{});
+}
 function playSample(file,volume,rate=1){
   if(!enabled)return;
+  const buffer=sampleBuffers.get(file);
+  if(buffer&&audio){
+    if((sampleVoices.get(file)||0)>=SAMPLE_VOICES)return;
+    if(audio.state!=='running')audio.resume().catch(()=>{});
+    const source=audio.createBufferSource(),gain=audio.createGain();
+    source.buffer=buffer;source.playbackRate.value=rate;gain.gain.value=Math.min(1,volume);
+    source.connect(gain);gain.connect(audio.destination);
+    sampleVoices.set(file,(sampleVoices.get(file)||0)+1);
+    source.onended=()=>sampleVoices.set(file,sampleVoices.get(file)-1);
+    source.start();return;
+  }
   const pool=samplePools.get(file);
   let clip=pool.find(a=>a.paused||a.ended);
   if(!clip){
@@ -257,10 +285,11 @@ function aimedAngle(){
   if(!dx&&!dy)return heldAngle;
   return heldAngle+Math.atan2(dy,dx)-Math.PI/2;
 }
+const AIM_MAX_SPEED=30;
 function aimVelocity(){
   const dx=aim.x-origin.x,dy=aim.y-origin.y,length=Math.hypot(dx,dy);
   if(length<.01)return {x:0,y:0};
-  const speed=Math.min(30,length*.09);
+  const speed=Math.min(AIM_MAX_SPEED,length*.09);
   return {x:speed*dx/length,y:speed*dy/length};
 }
 function cast(){
@@ -956,18 +985,44 @@ function drawSky(){
 }
 const nextEl=document.querySelector('#next'),titleEl=document.querySelector('h1'),pointsEl=document.querySelector('.points');
 let placedNext='';
+// Where the dotted line meets the water (aimEntry: the point and the line's direction
+// there, and how hard the throw is: 0 to 1), if it reaches the water before it ends;
+// drawAimArrow points on from it.
+let aimEntry=null;
 function drawAim(){
   let {x:vx,y:vy}=aimVelocity();
   let {x,y}=origin;
   const gravity=engine.gravity.y*engine.gravity.scale*(1000/60)**2;
   // A soft dark shadow under each dot keeps them visible on the bright sky and water.
   const k=Math.min(devicePixelRatio,2)*view.sx;
+  aimEntry=null;const power=Math.hypot(vx,vy)/AIM_MAX_SPEED;
   ctx.save();ctx.fillStyle='#fffee9';ctx.shadowColor='rgba(8,30,38,.38)';ctx.shadowBlur=12*k;ctx.shadowOffsetY=1.5*k;
   for(let frame=1;frame<=36;frame++){
-    vx*=.997;vy=vy*.997+gravity;x+=vx;y+=vy;
+    vx*=.997;vy=vy*.997+gravity;
+    if(y+vy>water&&y<=water){const f=(water-y)/vy;aimEntry={x:x+vx*f,y:water,vx,vy,power}}
+    x+=vx;y+=vy;
     if(y>water||x<edgeAt(left,y)||x>edgeAt(right,y))break;
     if(frame%2===0){ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill()}
   }
+  ctx.restore();
+}
+// A white arrow just under the water where the dotted line goes in, along the line, so the
+// way a stone will go on is clear in the water too, where the dots end. It is drawn over
+// the water's tint, and keeps its size on screen when the view is zoomed out (phones).
+// Its length goes with how hard the throw is: length[0] for the softest, length[1] for
+// the hardest.
+const AIM_ARROW={gap:14,length:[16,62],head:11,width:3.2};
+function drawAimArrow(){
+  if(!aimEntry)return;
+  const s=view.sx,u=Math.max(1,.8/s),{x,y,vx,vy,power}=aimEntry;
+  ctx.save();ctx.translate(x,y);ctx.rotate(Math.atan2(vy,vx));
+  const [short,long]=AIM_ARROW.length;
+  const g=AIM_ARROW.gap*u,l=(short+(long-short)*Math.min(1,power))*u,h=AIM_ARROW.head*u;
+  ctx.strokeStyle='#ffffff';ctx.lineWidth=AIM_ARROW.width*u;ctx.lineCap='round';ctx.lineJoin='round';
+  const k=Math.min(devicePixelRatio,2)*s*u;
+  ctx.shadowColor='rgba(8,30,38,.45)';ctx.shadowBlur=10*k;ctx.shadowOffsetY=1.5*k;
+  ctx.beginPath();ctx.moveTo(g,0);ctx.lineTo(g+l,0);
+  ctx.moveTo(g+l-h,-h*.8);ctx.lineTo(g+l,0);ctx.lineTo(g+l-h,h*.8);ctx.stroke();
   ctx.restore();
 }
 function draw(){
@@ -1054,6 +1109,7 @@ function draw(){
   drawSwimmer(seconds,frontSwimmer);
   drawWeeds(seconds,'near');
   drawUnderwaterTint(seconds);
+  if(!ready&&!over&&aim)drawAimArrow();
   drawTallies(seconds);
 }
 // A glow of the waiting stone's own colour on the water right under it: a soft flat oval
