@@ -366,7 +366,13 @@ const creditsDialog=document.querySelector('#credits');
 document.querySelector('#credits-open').addEventListener('click',()=>{aim=null;creditsDialog.showModal()});
 document.querySelector('#credits-close').addEventListener('click',()=>creditsDialog.close());
 creditsDialog.addEventListener('click',e=>{if(e.target===creditsDialog)creditsDialog.close()});
-const blocked=()=>!view||over||restartDialog.open||journalOpen()||creditsDialog.open;
+// On a touch screen the game opens with "Tap to start": a phone's browser lets sound start
+// only from a plain tap (a stone cast by dragging does not count), so that tap starts the
+// sound and the music. With a mouse the first click is such a tap already.
+const startTap=document.querySelector('#start-tap');
+if(matchMedia('(pointer:coarse)').matches)startTap.hidden=false;
+startTap.addEventListener('click',()=>{unlock();playMusic();startTap.hidden=true});
+const blocked=()=>!view||over||restartDialog.open||journalOpen()||creditsDialog.open||!startTap.hidden;
 function setHint(){
   const touch=matchMedia('(pointer: coarse)').matches;
   document.querySelector('#hint').textContent='Collide matching stones to merge them. '+(touch?'Drag and release to cast.':'Click to cast.');
@@ -460,7 +466,7 @@ function drawTallies(t){
   tallies=tallies.filter(f=>t-f.last<TALLY_STAY+TALLY_FADE);
   if(!tallies.length)return;
   ctx.save();ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineJoin='round';
-  const k=Math.min(devicePixelRatio,2)*view.sx;
+  const k=pixelScale()*view.sx;
   for(const f of tallies){
     // Glides to its latest step while that point rises like a bubble.
     const age=t-f.last,since=t-f.pop,pop=1+.4*Math.max(0,1-since/.18);
@@ -1063,22 +1069,31 @@ function heldStoneTop(){
   let top=Infinity;for(const p of m.points)top=Math.min(top,(p.x-m.center.x)*sn+(p.y-m.center.y)*c);
   return origin.y+top;
 }
+// Each dot of the dotted line is one small picture of a dot and its soft shadow, made once
+// for the current zoom (a blurred shadow drawn 18 times a frame is slow on phones).
+let aimDot=null;
+function aimDotPicture(k){
+  if(aimDot&&aimDot.k===k)return aimDot;
+  const r=3*k,pad=Math.ceil(r+14*k+2),c=document.createElement('canvas');c.width=c.height=2*pad;
+  const g=c.getContext('2d');g.fillStyle='#fffee9';g.shadowColor='rgba(8,30,38,.38)';g.shadowBlur=12*k;g.shadowOffsetY=1.5*k;
+  g.beginPath();g.arc(pad,pad,r,0,Math.PI*2);g.fill();
+  return aimDot={k,canvas:c,pad};
+}
 function drawAim(){
   let {x:vx,y:vy}=aimVelocity();
   let x=origin.x,y=origin.y+heldBob.y;
   const gravity=engine.gravity.y*engine.gravity.scale*(1000/60)**2;
   // A soft dark shadow under each dot keeps them visible on the bright sky and water.
-  const k=Math.min(devicePixelRatio,2)*view.sx;
+  const k=pixelScale()*view.sx;
   aimEntry=null;const power=Math.hypot(vx,vy)/AIM_MAX_SPEED;
-  ctx.save();ctx.fillStyle='#fffee9';ctx.shadowColor='rgba(8,30,38,.38)';ctx.shadowBlur=12*k;ctx.shadowOffsetY=1.5*k;
+  const dot=aimDotPicture(Math.round(k*100)/100),ds=dot.canvas.width/dot.k,dp=dot.pad/dot.k;
   for(let frame=1;frame<=36;frame++){
     vx*=.997;vy=vy*.997+gravity;
     if(y+vy>water&&y<=water){const f=(water-y)/vy;aimEntry={x:x+vx*f,y:water,vx,vy,power}}
     x+=vx;y+=vy;
     if(y>water||x<edgeAt(left,y)||x>edgeAt(right,y))break;
-    if(frame%2===0){ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill()}
+    if(frame%2===0)ctx.drawImage(dot.canvas,x-dp,y-dp,ds,ds);
   }
-  ctx.restore();
 }
 // A white arrow just under the water where the dotted line goes in, along the line, so the
 // way a stone will go on is clear in the water too, where the dots end. It is drawn over
@@ -1093,14 +1108,14 @@ function drawAimArrow(){
   const [short,long]=AIM_ARROW.length;
   const g=AIM_ARROW.gap*u,l=(short+(long-short)*Math.min(1,power))*u,h=AIM_ARROW.head*u;
   ctx.strokeStyle='#ffffff';ctx.lineWidth=AIM_ARROW.width*u;ctx.lineCap='round';ctx.lineJoin='round';
-  const k=Math.min(devicePixelRatio,2)*s*u;
+  const k=pixelScale()*s*u;
   ctx.shadowColor='rgba(8,30,38,.45)';ctx.shadowBlur=10*k;ctx.shadowOffsetY=1.5*k;
   ctx.beginPath();ctx.moveTo(g,0);ctx.lineTo(g+l,0);
   ctx.moveTo(g+l-h,-h*.8);ctx.lineTo(g+l,0);ctx.lineTo(g+l-h,h*.8);ctx.stroke();
   ctx.restore();
 }
 function draw(){
-  const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(devicePixelRatio,2);
+  const w=canvas.clientWidth,h=canvas.clientHeight,d=pixelScale();
   if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){canvas.width=Math.round(w*d);canvas.height=Math.round(h*d)}
   // One uniform scale: the picture's full width where the play area fits (narrower only
   // on very wide screens). Tall screens (phones) show just TALL_SPAN across: the basin to
@@ -1228,7 +1243,7 @@ const reflBand=document.createElement('canvas'),reflBandCtx=reflBand.getContext(
 function drawHeldReflection(t){
   if(ready||over||!current||heldGlow<=.01)return;
   const tier=current,m=models[tier],w=widths[tier],h=m.height,angle=aimedAngle(),x=origin.x;
-  const q=Math.min(devicePixelRatio,2)*view.sx,cos=Math.cos(angle),sin=Math.sin(angle);
+  const q=pixelScale()*view.sx,cos=Math.cos(angle),sin=Math.sin(angle);
   let tip=-1e9;for(const p of m.points){const dx=p.x-m.center.x,dy=p.y-m.center.y;tip=Math.max(tip,dx*sin+dy*cos)}
   const size=Math.ceil(Math.hypot(w,h)*q)+2;
   if(reflCanvas.width<size||reflCanvas.height<size)reflCanvas.width=reflCanvas.height=Math.max(size,reflCanvas.width);
@@ -1471,7 +1486,7 @@ function edgeMask(t){
 const edgeTmp=document.createElement('canvas'),edgeCtx=edgeTmp.getContext('2d');
 function clearEdges(x,y,t,angle){
   if(!t||!frostReady)return;
-  const m=models[t],d=Math.min(devicePixelRatio,2),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+2;
+  const m=models[t],d=pixelScale(),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+2;
   const cx=d*(view.sx*x+view.x),cy=d*(view.sy*y+view.y),bx=Math.floor(cx-half),by=Math.floor(cy-half),size=2*half;
   if(edgeTmp.width<size||edgeTmp.height<size)edgeTmp.width=edgeTmp.height=size;
   const g=edgeCtx;g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
@@ -1531,7 +1546,7 @@ function rimLight(x,y,t,angle){
 function paintShaded(x,y,t,angle,holder){
   if(!stoneShader.tiers[t])return;
   const sp=sprites[t],m=models[t];
-  const need=widths[t]*view.sx*Math.min(devicePixelRatio,2);
+  const need=widths[t]*view.sx*pixelScale();
   const res=Math.min(sp.width,Math.max(128,Math.ceil(need/64)*64));
   const turn=angle/(2*Math.PI),phase=Math.round((turn-Math.floor(turn))*512)/512;
   let cache=holder.litCache;
@@ -1557,7 +1572,7 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=5';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=6';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
@@ -1622,19 +1637,46 @@ async function start(){
   restartDialog.addEventListener('close',()=>{if(restartDialog.returnValue==='restart')newRun()});
   document.querySelector('#again').onclick=newRun;
   setInterval(()=>{if(!document.hidden&&!over)saveRun()},1000);
-  let prev=performance.now(),acc=0;
+  let prev=performance.now(),acc=0,lastDraw=0;
   // The next frame is booked first, so one failed frame never stops the game; a frame that
   // failed halfway may leave a clip or transform behind, which reset() clears.
   let reported=false;
   function frame(now){
     requestAnimationFrame(frame);
-    try{acc+=Math.min(80,now-prev);prev=now;while(acc>=1000/60){step();acc-=1000/60}draw()}
+    try{acc+=Math.min(80,now-prev);prev=now;while(acc>=1000/60){step();acc-=1000/60}
+      // The game moves 60 times a second, so it is drawn at most that often: a 120 Hz
+      // screen would otherwise draw every picture twice.
+      if(now-lastDraw>=1000/60-3){const t0=performance.now();draw();lastDraw=now;watchSpeed(now,performance.now()-t0)}}
     catch(e){if(!reported){reported=true;console.error(e)}acc=0;if(ctx.reset)ctx.reset()}
   }
   // If the browser drops the canvases' contents (GPU memory runs short, a driver resets),
   // everything drawn once and kept is drawn again.
   canvas.addEventListener('contextrestored',rebuildCaches);
   requestAnimationFrame(frame);
+}
+// The canvas has up to renderScale pixels per screen pixel (2 to start). If the screen keeps
+// falling behind (most of SPEED_WINDOW frames come later than SPEED_SLOW ms after the one
+// before) it draws with fewer pixels, one step of RENDER_SCALES at a time, and stays there
+// for the rest of the visit. With ?perf in the address a line shows the frame rate.
+const RENDER_SCALES=[2,1.5,1.25],SPEED_WINDOW=120,SPEED_SLOW=21;
+let renderScale=RENDER_SCALES[0],speedLog=[],speedLast=0,perfLine=null,drawTimes=[];
+const pixelScale=()=>Math.min(devicePixelRatio,renderScale);
+function watchSpeed(now,drawMs){
+  const gap=now-speedLast;speedLast=now;
+  if(perfLine){drawTimes.push(drawMs);if(drawTimes.length>60)drawTimes.shift()}
+  // Only while playing in view: not while hidden, loading, behind a window, or after a pause.
+  if(document.hidden||gap>200||!startTap.hidden||blocked()){speedLog=[];return}
+  speedLog.push(gap);if(speedLog.length<SPEED_WINDOW)return;
+  const slow=speedLog.filter(g=>g>SPEED_SLOW).length/speedLog.length,average=speedLog.reduce((a,b)=>a+b)/speedLog.length;
+  if(perfLine){const d=drawTimes.reduce((a,b)=>a+b,0)/Math.max(1,drawTimes.length);perfLine.textContent=`${(1000/average).toFixed(0)} fps  draw ${d.toFixed(1)} ms  scale ${pixelScale()}  slow ${Math.round(slow*100)}%`}
+  speedLog=[];
+  const i=RENDER_SCALES.indexOf(renderScale);
+  if(slow>.6&&i<RENDER_SCALES.length-1&&devicePixelRatio>RENDER_SCALES[i+1])renderScale=RENDER_SCALES[i+1];
+}
+if(new URLSearchParams(location.search).has('perf')){
+  perfLine=document.createElement('pre');
+  perfLine.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;margin:0;padding:6px 8px;background:#000c;color:#fff;font:12px monospace;pointer-events:none';
+  perfLine.textContent='measuring';document.body.append(perfLine);
 }
 function rebuildCaches(){
   skyCache=null;skyCacheA=-1;foamCanvas=null;
@@ -2323,7 +2365,7 @@ const maskCanvas=document.createElement('canvas'),maskCtx=maskCanvas.getContext(
 // stone, or its turn change; a stone at rest costs one image per frame.
 function paintBounce(b,lights){
   if(!lights)return;
-  const m=models[b.tier],w=widths[b.tier],h=m.height,q=Math.min(devicePixelRatio,2)*view.sx;
+  const m=models[b.tier],w=widths[b.tier],h=m.height,q=pixelScale()*view.sx;
   const cw=Math.ceil(w*q),ch=Math.ceil(h*q);
   const cos=Math.cos(-b.angle),sin=Math.sin(-b.angle);
   const local=lights.map(l=>{const dx=l.x-b.position.x,dy=l.y-b.position.y;return {lx:dx*cos-dy*sin,ly:dx*sin+dy*cos,r:l.r,rgb:l.rgb,k:Math.min(1,l.k*BOUNCE_STRENGTH)}});
