@@ -192,8 +192,10 @@ function noteCliff(){progress.stats.cliffs++;progressDirty=true;checkAchievement
 function noteCast(){progress.stats.casts++;progressDirty=true;checkAchievements({})}
 function noteScore(){checkAchievements({})}
 function noteGameOver(){progress.stats.games++;saveProgress();checkAchievements({})}
-// Toasts: a small frosted note near the bottom of the screen, one after another.
+// Toasts: a small frosted note near the bottom of the screen, one after another. Each stays
+// TOAST_TIME ms; an achievement's, which can be tapped to open the journal, ACHIEVEMENT_TOAST_TIME.
 const toastQueue=[];let toastShowing=0;
+const TOAST_TIME=3400,ACHIEVEMENT_TOAST_TIME=7000;
 function toast(label,title,image,feat=null){
   toastQueue.push({label,title,image,feat});showToasts();
 }
@@ -217,7 +219,7 @@ function showToasts(){
     holder.appendChild(el);toastShowing++;
     requestAnimationFrame(()=>el.classList.add('in'));
     setTimeout(()=>{el.classList.remove('in');el.classList.add('out');
-      setTimeout(()=>{el.remove();toastShowing--;showToasts()},450)},3400);
+      setTimeout(()=>{el.remove();toastShowing--;showToasts()},450)},feat?ACHIEVEMENT_TOAST_TIME:TOAST_TIME);
   }
 }
 const MEDAL_SVG='<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><path d="M9 14.2 7.5 21l4.5-2.5 4.5 2.5-1.5-6.8"/><path d="m12 6.2.9 1.9 2 .2-1.5 1.4.4 2-1.8-1-1.8 1 .4-2-1.5-1.4 2-.2z"/></svg>';

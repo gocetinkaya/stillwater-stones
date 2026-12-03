@@ -97,8 +97,17 @@ function unlock(){
     const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-8;
     effectsBus.connect(limiter);limiter.connect(audio.destination);
     loadSampleBuffers();
-  }if(audio.state!=='running')audio.resume().catch(()=>{})}
+  }if(audio.state!=='running'){
+    audio.resume().catch(()=>{});
+    // iOS lets sound out of a page only after it has played something inside a tap: one
+    // silent sample.
+    try{const quiet=audio.createBufferSource();quiet.buffer=audio.createBuffer(1,1,22050);quiet.connect(audio.destination);quiet.start(0)}catch{}
+  }}
 }
+// A phone counts only some events as a tap that may start sound (on iOS a finger lifting,
+// not touching down), so every kind of tap anywhere on the page tries.
+for(const type of ['pointerdown','pointerup','touchend','click','keydown'])
+  document.addEventListener(type,unlock,{capture:true,passive:true});
 function tone(freq,end,length,volume,type='sine',delay=0){
   if(!audio||!enabled)return;
   const time=audio.currentTime+delay,osc=audio.createOscillator(),gain=audio.createGain();
@@ -130,20 +139,32 @@ for(const file of ['cast.wav','bubble_02.ogg','splash_03.ogg',...STONE_KNOCKS,..
 // element playing the music keeps the effects' own <audio> elements silent. Opened as a
 // file (no fetching there), or for a sound the browser cannot decode, they play through
 // <audio> elements as before. At most SAMPLE_VOICES of one sound at a time.
+// A browser that cannot read Ogg here (older iPhones) gets the WAV copy in sounds/wav/.
 const sampleBuffers=new Map(),sampleVoices=new Map(),SAMPLE_VOICES=4;
+const soundStats={decoded:0,wav:0,failed:[],webAudio:0,element:0,last:''};
 let samplesRequested=false;
+function decodeSample(path){
+  return fetch(path).then(r=>r.ok?r.arrayBuffer():Promise.reject(r.status))
+    .then(data=>new Promise((resolve,reject)=>audio.decodeAudioData(data,resolve,reject)));
+}
 function loadSampleBuffers(){
   if(samplesRequested||!audio||location.protocol==='file:')return;
   samplesRequested=true;
-  for(const file of samplePools.keys())
-    fetch('sounds/'+file).then(r=>r.ok?r.arrayBuffer():Promise.reject(r.status))
-      .then(data=>new Promise((resolve,reject)=>audio.decodeAudioData(data,resolve,reject)))
-      .then(buffer=>sampleBuffers.set(file,buffer)).catch(()=>{});
+  const oggFirst=new window.Audio().canPlayType('audio/ogg; codecs="vorbis"')!=='';
+  for(const file of samplePools.keys()){
+    const wav=file.endsWith('.ogg')?'sounds/wav/'+file.replace(/.ogg$/,'.wav'):null;
+    const first=!oggFirst&&wav?wav:'sounds/'+file,second=first===wav?'sounds/'+file:wav;
+    decodeSample(first).then(b=>[b,first],e=>second?decodeSample(second).then(b=>[b,second]):Promise.reject(e))
+      .then(([buffer,path])=>{sampleBuffers.set(file,buffer);soundStats.decoded++;if(path.endsWith('.wav')&&file.endsWith('.ogg'))soundStats.wav++})
+      .catch(()=>soundStats.failed.push(file));
+  }
 }
 function playSample(file,volume,rate=1){
   if(!enabled)return;
   const buffer=sampleBuffers.get(file);
-  if(buffer&&audio){
+  soundStats.last=file;
+  if(buffer&&audio&&audio.state==='running'){
+    soundStats.webAudio++;
     if((sampleVoices.get(file)||0)>=SAMPLE_VOICES)return;
     if(audio.state!=='running')audio.resume().catch(()=>{});
     const source=audio.createBufferSource(),gain=audio.createGain();
@@ -153,6 +174,7 @@ function playSample(file,volume,rate=1){
     source.onended=()=>sampleVoices.set(file,sampleVoices.get(file)-1);
     source.start();return;
   }
+  soundStats.element++;
   const pool=samplePools.get(file);
   let clip=pool.find(a=>a.paused||a.ended);
   if(!clip){
@@ -177,6 +199,20 @@ document.querySelector('#music').onclick=()=>{
 updateControl('sound',enabled,'volume','sound effects','effects');
 updateControl('music',musicEnabled,'music','music','music');
 playMusic();
+// With ?sound-check in the address, a line at the top shows what the sound is doing, to
+// read on a phone where there is no console.
+if(new URLSearchParams(location.search).has('sound-check')){
+  const line=document.createElement('pre');
+  line.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:9;margin:0;padding:8px;background:#000c;color:#fff;font:12px/1.4 monospace;white-space:pre-wrap;pointer-events:none';
+  document.body.append(line);
+  setInterval(()=>{
+    const ogg=new window.Audio().canPlayType('audio/ogg; codecs="vorbis"')||'no';
+    line.textContent=`context: ${audio?audio.state:'none'}  session: ${navigator.audioSession?navigator.audioSession.type:'n/a'}  ogg: ${ogg}
+decoded: ${soundStats.decoded}/${samplePools.size} (wav ${soundStats.wav})  failed: ${soundStats.failed.join(', ')||'none'}
+played: web audio ${soundStats.webAudio}, element ${soundStats.element}  last: ${soundStats.last||'-'}
+effects: ${enabled?'on':'off'}  music: ${musicEnabled?(soundtrack.paused?'paused':'playing'):'off'}`;
+  },400);
+}
 // New stones come from the four smallest tiers, as the Watermelon Game drops its smallest fruits.
 let spawnTiers=4;
 const pick=()=>Math.floor(Math.random()*spawnTiers);
@@ -277,13 +313,29 @@ function newRun(){reset();saveRun()}
 window.addEventListener('pagehide',saveRun);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)saveRun()});
 function position(e){return {x:(e.clientX-view.x)/view.sx,y:(e.clientY-view.y)/view.sy}}
+// The stone in hand floats while it waits: it rises and sinks HELD_FLOAT.rise world rows
+// either way over HELD_FLOAT.period seconds and turns HELD_FLOAT.turn radians either way
+// over HELD_FLOAT.turnPeriod. While aiming (the dotted line and the arrow showing) it stops
+// rising and sinking; a finger on the screen also stills its turning (both easing,
+// HELD_FLOAT.ease a frame). Each new stone starts from rest. heldBob: this frame's offset,
+// which the stone, its reflection, the dotted line and the throw all use.
+const HELD_FLOAT={rise:5,period:3.4,turn:.022,turnPeriod:5.3,ease:.06};
+let heldBob={y:0,turn:0},heldRise=1,heldTurn=1,heldSince=0;
+function updateHeldBob(seconds){
+  if(ready||over){heldSince=seconds;heldBob={y:0,turn:0};return}
+  heldRise+=((aim?0:1)-heldRise)*HELD_FLOAT.ease;
+  heldTurn+=((dragging===null?1:0)-heldTurn)*HELD_FLOAT.ease;
+  const t=seconds-heldSince;
+  heldBob={y:-HELD_FLOAT.rise*Math.sin(2*Math.PI*t/HELD_FLOAT.period)*heldRise,
+    turn:HELD_FLOAT.turn*Math.sin(2*Math.PI*t/HELD_FLOAT.turnPeriod)*heldTurn};
+}
 function aimedAngle(){
-  if(!aim)return heldAngle;
+  if(!aim)return heldAngle+heldBob.turn;
   const dx=aim.x-origin.x,dy=aim.y-origin.y;
   // The stone turns with the pointer exactly: as the aim goes round the throwing point, the
   // stone turns by the same angle, keeping its random orientation when aimed straight down.
-  if(!dx&&!dy)return heldAngle;
-  return heldAngle+Math.atan2(dy,dx)-Math.PI/2;
+  if(!dx&&!dy)return heldAngle+heldBob.turn;
+  return heldAngle+heldBob.turn+Math.atan2(dy,dx)-Math.PI/2;
 }
 const AIM_MAX_SPEED=30;
 function aimVelocity(){
@@ -293,7 +345,7 @@ function aimVelocity(){
   return {x:speed*dx/length,y:speed*dy/length};
 }
 function cast(){
-  const v=aimVelocity(),b=add(current,origin.x,origin.y);
+  const v=aimVelocity(),b=add(current,origin.x,origin.y+heldBob.y);
   startChain();noteCast();
   b.thrown=true;Body.setAngle(b,aimedAngle());Body.setVelocity(b,v);Body.setAngularVelocity(b,-v.x*.007);
   playSample('cast.wav',.08+.07*Math.hypot(v.x,v.y)/30,1.04);
@@ -947,6 +999,12 @@ const SKY_FOLD = -600, SKY_STRETCH_MAX = 2;
 // Phones show about the basin and the cliff edges a stone can reach, no more.
 const PLAY_SPAN = 920;
 const TALL_ASPECT = 1.2;
+// Upright screens come closer still: the basin's rim at the waterline (where the rock walls
+// start) meets the screen's sides, a little past them (TALL_RIM_CROP of its width),
+// centred on the basin. (They showed PLAY_SPAN across until 4 December 2026.)
+const TALL_RIM_CROP = .03;
+const TALL_RIM = [edgeAt(left,water),edgeAt(right,water)];
+const TALL_SPAN = (TALL_RIM[1]-TALL_RIM[0])*(1-TALL_RIM_CROP), TALL_MIDDLE = (TALL_RIM[0]+TALL_RIM[1])/2;
 // Rows that always stay on screen: the stone in hand with room to aim above it, and the
 // floor the stones rest on.
 // (World rows: the stone is held at origin.y.)
@@ -989,9 +1047,16 @@ let placedNext='';
 // there, and how hard the throw is: 0 to 1), if it reaches the water before it ends;
 // drawAimArrow points on from it.
 let aimEntry=null;
+// The top of the stone in hand, in world rows, as it rests at heldAngle.
+function heldStoneTop(){
+  const m=models&&models[current];if(!m)return origin.y;
+  const c=Math.cos(heldAngle),sn=Math.sin(heldAngle);
+  let top=Infinity;for(const p of m.points)top=Math.min(top,(p.x-m.center.x)*sn+(p.y-m.center.y)*c);
+  return origin.y+top;
+}
 function drawAim(){
   let {x:vx,y:vy}=aimVelocity();
-  let {x,y}=origin;
+  let x=origin.x,y=origin.y+heldBob.y;
   const gravity=engine.gravity.y*engine.gravity.scale*(1000/60)**2;
   // A soft dark shadow under each dot keeps them visible on the bright sky and water.
   const k=Math.min(devicePixelRatio,2)*view.sx;
@@ -1029,13 +1094,13 @@ function draw(){
   const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(devicePixelRatio,2);
   if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){canvas.width=Math.round(w*d);canvas.height=Math.round(h*d)}
   // One uniform scale: the picture's full width where the play area fits (narrower only
-  // on very wide screens). Tall screens (phones) show just PLAY_SPAN across: the basin and
-  // the cliff edges a stone can reach, cropping the sky and the depths instead.
+  // on very wide screens). Tall screens (phones) show just TALL_SPAN across: the basin to
+  // its rim, cropping the sky and the depths instead.
   // A screen counts as tall from TALL_ASPECT (height over width) on: every upright screen,
   // from a tablet held upright down to a phone, also when a page around the game (a site
   // showing it in a frame, with its own bars) leaves it less tall than the phone itself.
   const fitW=w/W,tall=h/w>TALL_ASPECT;
-  let s=tall?w/PLAY_SPAN:Math.min(fitW,w/PLAY_SPAN);
+  let s=tall?w/TALL_SPAN:Math.min(fitW,w/PLAY_SPAN);
   if(h/s<PLAY_BOTTOM-PLAY_TOP)s=h/(PLAY_BOTTOM-PLAY_TOP);
   const rows=h/s;
   let top;
@@ -1046,18 +1111,25 @@ function draw(){
   if(rows<=PICTURE_BOTTOM-PICTURE_TOP)top=Math.max(top,PICTURE_TOP);
   // The sky stretch is worked out in picture rows.
   const a=Math.max(0,Math.min(SKY_STRETCH_MAX,(SKY_TOP-ipy(top))/(SKY_FOLD-SKY_TOP)));
-  view={sx:s,sy:s,a,top,x:(w-W*s)/2,y:-top*s};
+  view={sx:s,sy:s,a,top,x:tall?w/2-TALL_MIDDLE*s:(w-W*s)/2,y:-top*s};
   ctx.setTransform(d*s,0,0,d*s,d*view.x,d*view.y);
   // Anything the picture does not reach (the sides of a very wide screen) is dark water.
   ctx.fillStyle='#163b43';ctx.fillRect(-view.x/s,top,w/s,rows);
   // The Next preview sits on the title's line, centred on the screen. When the title and
-  // the scores leave no room between them it goes under the title and the hint instead.
+  // the scores leave no room between them (phones) it goes halfway between the bottom of
+  // the hint and the top of the stone in hand (as it rests, not as it turns with the aim),
+  // still centred across.
   const tr=titleEl.getBoundingClientRect(),pr=pointsEl.getBoundingClientRect(),nw=nextEl.offsetWidth,nh=nextEl.offsetHeight;
   let nTop=tr.top+tr.height/2,nLeft=w/2;
-  if(nLeft-nw/2<tr.right+12||nLeft+nw/2>pr.left-12){nTop=titleEl.parentElement.getBoundingClientRect().bottom+nh/2+4;nLeft=tr.left+nw/2}
+  if(nLeft-nw/2<tr.right+12||nLeft+nw/2>pr.left-12){
+    const hintBottom=titleEl.parentElement.getBoundingClientRect().bottom;
+    nTop=(hintBottom+view.y+heldStoneTop()*s)/2;
+    nTop=Math.max(nTop,hintBottom+nh/2+4);
+  }
   const place=Math.round(nTop)+'|'+Math.round(nLeft);
   if(place!==placedNext){placedNext=place;const [top,leftPx]=place.split('|');nextEl.style.top=top+'px';nextEl.style.left=leftPx+'px'}
   const seconds=performance.now()/1000;
+  updateHeldBob(seconds);
   // The picture and the water painted from it are drawn in picture rows, stretched.
   ctx.save();ctx.translate(0,BG_ANCHOR*(1-BG_STRETCH));ctx.scale(1,BG_STRETCH);
   drawSky();
@@ -1103,7 +1175,7 @@ function draw(){
   drawPops(seconds);
   if(!ready&&!over){
     if(aim)drawAim();
-    const held=aimedAngle();paintStone(origin.x,origin.y,current,held,heldBody);clearEdges(origin.x,origin.y,current,held);rimLight(origin.x,origin.y,current,held);paintSeaLight(origin.x,origin.y,current,held);
+    const held=aimedAngle(),hy=origin.y+heldBob.y;paintStone(origin.x,hy,current,held,heldBody);clearEdges(origin.x,hy,current,held);rimLight(origin.x,hy,current,held);paintSeaLight(origin.x,hy,current,held);
   }
   drawMoonGlints(seconds);
   drawSwimmer(seconds,frontSwimmer);
@@ -1159,10 +1231,12 @@ function drawHeldReflection(t){
   if(rows<1)return;
   if(reflBand.width<bw||reflBand.height<rows){reflBand.width=Math.max(bw,reflBand.width);reflBand.height=Math.max(rows,reflBand.height)}
   const o=reflBandCtx;o.setTransform(1,0,0,1,0,0);o.globalAlpha=1;o.globalCompositeOperation='source-over';o.clearRect(0,0,reflBand.width,reflBand.height);
+  const bob=Math.round(heldBob.y*q);
   for(let j=0;j<rows;j++){
-    const y=top+(j+.5)/q,k=j/rows;
+    const y=top+(j+.5)/q,k=j/rows,r=row0+j+bob;
+    if(r<0||r>=size)continue;
     const shift=surfaceSway(ipy(y),t)+HELD_REFLECTION.ripple*k*Math.sin(y*.18-t*1.5);
-    o.drawImage(reflCanvas,0,row0+j,size,1,pad+shift*q,j,size,1);
+    o.drawImage(reflCanvas,0,r,size,1,pad+shift*q,j,size,1);
   }
   // Fading out downwards: full at the stone's tip, gone a little above the waterline.
   const fade=o.createLinearGradient(0,0,0,rows*HELD_REFLECTION.fade);
@@ -1474,7 +1548,7 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late.js';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=4';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
@@ -1526,7 +1600,8 @@ async function start(){
   await prepareShadedStones(Object.keys(SHADED).filter(t=>SHADED_ART[t]),true);
   prepareWeeds();
   gullSource=gullSheet;glazeGulls();
-  models=sprites.map((im,i)=>{const s=widths[i]/im.width,points=outlines[i].map(([x,y])=>({x:x*s,y:y*s}));const light=document.createElement('canvas');light.width=litStones[i].width/8;light.height=litStones[i].height/4;return{points,center:Vertices.centre(points),height:im.height*s,light}});
+  // A picture may be smaller than the one its outline was traced on (phones): SHADED_SIZE.
+  models=sprites.map((im,i)=>{const [pw,ph]=SHADED_SIZE[i]||[im.width,im.height],s=widths[i]/pw,points=outlines[i].map(([x,y])=>({x:x*s,y:y*s}));const light=document.createElement('canvas');light.width=litStones[i].width/8;light.height=litStones[i].height/4;return{points,center:Vertices.centre(points),height:ph*s,light}});
   reset();restoreRun();
   const needLate=[current,next,...stones.map(b=>b.tier)].some(t=>SHADED_LATE.includes(t));
   if(needLate)await loadLateStones();
