@@ -1,0 +1,19 @@
+Stillwater Stones · Sound credits
+
+Water entry: bubble_02.ogg and splash_03.ogg from "40 CC0 water / splash / slime SFX" by rubberduck.
+https://opengameart.org/content/40-cc0-water-splash-slime-sfx
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+
+Stone knocks, cliff hits, floor thuds and the skip slap: impactMining_000-004,
+impactGeneric_light_000-004, footstep_concrete_001-002, impactGlass_light_003
+and impactMetal_heavy_003 (merge note) from "Impact Sounds" by Kenney (www.kenney.nl).
+https://kenney.nl/assets/impact-sounds
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+
+Skipping off the surface replays the water entry sound quietly with impactGlass_light_003.
+
+
+Cast: "Cloth swing sounds" by Vinrax (https://opengameart.org/users/vinrax).
+https://opengameart.org/content/cloth-swing-sounds
+CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+cast.wav is a short excerpt mixed to mono, levelled and faded. The game varies sample gain and playback speed.
