@@ -917,7 +917,7 @@ const SKY_FOLD = -600, SKY_STRETCH_MAX = 2;
 // The cliffs stones can hit, with a margin: tall screens always show this width.
 // Phones show about the basin and the cliff edges a stone can reach, no more.
 const PLAY_SPAN = 920;
-const TALL_ASPECT = 3000/1672;
+const TALL_ASPECT = 1.2;
 // Rows that always stay on screen: the stone in hand with room to aim above it, and the
 // floor the stones rest on.
 // (World rows: the stone is held at origin.y.)
@@ -976,8 +976,9 @@ function draw(){
   // One uniform scale: the picture's full width where the play area fits (narrower only
   // on very wide screens). Tall screens (phones) show just PLAY_SPAN across: the basin and
   // the cliff edges a stone can reach, cropping the sky and the depths instead.
-  // A screen counts as tall from TALL_ASPECT (height over width) on, the same as with the
-  // earlier, shorter picture: the taller still must not push phones out of it.
+  // A screen counts as tall from TALL_ASPECT (height over width) on: every upright screen,
+  // from a tablet held upright down to a phone, also when a page around the game (a site
+  // showing it in a frame, with its own bars) leaves it less tall than the phone itself.
   const fitW=w/W,tall=h/w>TALL_ASPECT;
   let s=tall?w/PLAY_SPAN:Math.min(fitW,w/PLAY_SPAN);
   if(h/s<PLAY_BOTTOM-PLAY_TOP)s=h/(PLAY_BOTTOM-PLAY_TOP);
