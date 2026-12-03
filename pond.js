@@ -1,6 +1,10 @@
 'use strict';
 const { Engine, Bodies, Body, Composite, Events, Vertices, Sleeping } = Matter;
-const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+const canvas = document.querySelector('canvas');
+// The frame's drawing context. While a phone makes a stone's kept picture (drawStone) it
+// stands for that picture's context, and devX, devY are where that picture sits on the
+// frame in device pixels (drawing in device pixels takes them off).
+let ctx = canvas.getContext('2d'), devX = 0, devY = 0;
 const names = ['Pebble','Carnelian','Jade','Amethyst','Amber','Lapis','Rose quartz','Serpentine','Moonstone'];
 // Sizes follow the Watermelon Game's proportions (an 8x spread from smallest to
 // largest, each piece's diameter relative to the square root of the play area),
@@ -26,7 +30,10 @@ const DANGER_WARN = 0, DANGER_END = 180;
 const SPLASH_FRAMES = 16, SPLASH_FRAME_TIME = .035, SPLASH_W = 315, SPLASH_H = 292, SPLASH_BASE = 278;
 // art/bubbles.webp: three painted bubbles (small, medium, large) side by side, 128 px each,
 // already see-through. Each bubble is a particle of its own.
-const BUBBLE_CELL = 128, BUBBLE_LIMIT = 600;
+// A phone (a touch pointer) keeps at most half as many bubbles, and lets half as many go
+// on a plunge (BUBBLE_PHONE).
+const BUBBLE_PHONE = matchMedia('(pointer: coarse)').matches ? .5 : 1;
+const BUBBLE_CELL = 128, BUBBLE_LIMIT = Math.round(600*BUBBLE_PHONE);
 // A stone's first plunge into the lake drags a gulp of air down with it: PLUNGE.base +
 // PLUNGE.perTier bubbles, let go over PLUNGE.frames frames once it is most of the way in (only the first
 // time it enters, not after a skip or when it bobs back in).
@@ -761,7 +768,7 @@ function drawCavities(t){
 // pocket meet it). They show at once (no slow fade in) and at any depth (free), so they are seen where
 // they come out and never seem to start further up as they rise into the upper water.
 function emitPlunge(b){
-  const n=Math.ceil((PLUNGE.base+PLUNGE.perTier*b.tier)/PLUNGE.frames),sp=Math.max(.001,b.speed),r=widths[b.tier]*.45,fx=b.velocity.x/sp,fy=b.velocity.y/sp,nx=-fy,ny=fx;
+  const n=Math.ceil((PLUNGE.base+PLUNGE.perTier*b.tier)*BUBBLE_PHONE/PLUNGE.frames),sp=Math.max(.001,b.speed),r=widths[b.tier]*.45,fx=b.velocity.x/sp,fy=b.velocity.y/sp,nx=-fy,ny=fx;
   const [lo,hi]=stoneSpan(b,nx,ny),mid=(lo+hi)/2,V=b.vertices,px=b.position.x,py0=b.position.y;
   // How far ahead the stone's outline reaches at a given distance across its path.
   const leading=side=>{
@@ -916,8 +923,22 @@ function drawDangerLine(t){
 }
 // Only the upper water shows bubbles: they fade out over the band ending BUBBLE_DEEP below
 // the surface, so none are seen near the floor.
+// Each bubble cell copied ahead at BUBBLE_SIZES px (halving down from the cell), made once:
+// a bubble is drawn from the smallest copy at least its size on the screen.
+const BUBBLE_SIZES=[64,32,16,8];
+let bubbleSizes=null;
+function makeBubbleSizes(){
+  const cells=Math.round(bubbleSheet.width/BUBBLE_CELL);
+  bubbleSizes=BUBBLE_SIZES.map(size=>{
+    const c=document.createElement('canvas');c.width=size*cells;c.height=size;
+    const g=c.getContext('2d');g.imageSmoothingQuality='high';
+    g.drawImage(bubbleSheet,0,0,cells*BUBBLE_CELL,BUBBLE_CELL,0,0,size*cells,size);return {size,c};
+  });
+}
 function drawBubbles(t,front=false){
   if(!bubbles.length)return;
+  if(!bubbleSizes)makeBubbleSizes();
+  const toScreen=pixelScale()*view.sx;
   ctx.save();ctx.clip(surfacePath(t,2,true));
   for(const p of bubbles){
     if(!p.front!==!front)continue;
@@ -927,7 +948,10 @@ function drawBubbles(t,front=false){
     // A slight wobble of the outline as it rises.
     const wob=.06*Math.sin(p.age*.3+p.phase),d=p.r*2;
     ctx.globalAlpha=.9*a;
-    ctx.drawImage(bubbleSheet,p.cell*BUBBLE_CELL,0,BUBBLE_CELL,BUBBLE_CELL,p.x-d*(1+wob)/2,p.y-d*(1-wob)/2,d*(1+wob),d*(1-wob));
+    const need=d*1.06*toScreen;let pick=null;
+    for(const level of bubbleSizes)if(level.size>=need)pick=level;
+    if(pick)ctx.drawImage(pick.c,p.cell*pick.size,0,pick.size,pick.size,p.x-d*(1+wob)/2,p.y-d*(1-wob)/2,d*(1+wob),d*(1-wob));
+    else ctx.drawImage(bubbleSheet,p.cell*BUBBLE_CELL,0,BUBBLE_CELL,BUBBLE_CELL,p.x-d*(1+wob)/2,p.y-d*(1-wob)/2,d*(1+wob),d*(1-wob));
   }
   ctx.restore();
 }
@@ -1106,6 +1130,7 @@ function drawAimArrow(){
   ctx.restore();
 }
 function draw(){
+  bounceBudget=PHONE?BOUNCE_PER_FRAME_PHONE:Infinity;
   const w=canvas.clientWidth,h=canvas.clientHeight,d=pixelScale();
   if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){canvas.width=Math.round(w*d);canvas.height=Math.round(h*d)}
   // One uniform scale: the picture's full width where the play area fits (narrower only
@@ -1180,7 +1205,7 @@ function draw(){
   if(stones.some(b=>b.tier)||(!ready&&!over&&current)){
     if(!PHONE||!frostTaken||++frostAge>=FROST_EVERY_PHONE){takeFrost();frostAge=0}else frostReady=true;
   }
-  for(const b of stones){paintStone(b.position.x,b.position.y,b.tier,b.angle,b);paintBounce(b,bounce.on.get(b));clearEdges(b.position.x,b.position.y,b.tier,b.angle,b);rimLight(b.position.x,b.position.y,b.tier,b.angle)}
+  for(const b of stones)drawStone(b,bounce.on.get(b));
   drawBubbles(seconds,true);
   drawRipples(seconds);
   drawSplashes(seconds);
@@ -1458,7 +1483,7 @@ function paintStone(x,y,t,angle,holder){
   const m=models[t];
   ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.beginPath();
   for(const p of m.points)ctx.lineTo((p.x-m.center.x)*.98,(p.y-m.center.y)*.98);
-  ctx.closePath();ctx.clip();ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(frost,0,0,canvas.width,canvas.height);ctx.restore();
+  ctx.closePath();ctx.clip();ctx.setTransform(1,0,0,1,-devX,-devY);ctx.drawImage(frost,0,0,canvas.width,canvas.height);ctx.restore();
   ctx.save();ctx.globalAlpha=FROST_ALPHA;paint(x,y,t,angle,holder);ctx.restore();
 }
 // A kind's edge mask: its outline, less the outline blurred (so 0 well inside, about half
@@ -1475,6 +1500,51 @@ function edgeMask(t){
 }
 // Clears a painted glass stone towards its rim (see FROST_EDGE).
 const edgeTmp=document.createElement('canvas'),edgeCtx=edgeTmp.getContext('2d');
+// A stone's layers: frosted glass and paint, bounced light, clear rim, rim light.
+function paintStoneLayers(b,lights){
+  const {x,y}=b.position;
+  paintStone(x,y,b.tier,b.angle,b);paintBounce(b,lights);clearEdges(x,y,b.tier,b.angle,b);rimLight(x,y,b.tier,b.angle);
+}
+// On a phone a stone at rest is drawn from its kept picture (b.stoneCache: a square of
+// device pixels round it, made at the place and turn it had then), set at its place and
+// turn now. It is made again when the stone has moved or turned more than STONE_SHIFT
+// (world px, radians) since, its neighbours' light changes (their place and size in steps
+// of STONE_LIGHT_STEP px), a moonstone's colours drift, or every STONE_FROST_EVERY blurred
+// copies for the water seen through it (at a different one for each stone, so they do not
+// all redo it at once). A stone moving more than a little a frame is drawn layer by layer.
+const STONE_FROST_EVERY=4,STONE_SHIFT=[1.5,.02],STONE_LIGHT_STEP=4;
+const stoneKeyOf=lights=>lights?lights.map(l=>Math.round(l.x/STONE_LIGHT_STEP)+','+Math.round(l.y/STONE_LIGHT_STEP)+','+Math.round(l.r/STONE_LIGHT_STEP)+','+l.rgb+','+Math.round(l.k*40)).join(';'):'';
+function drawStone(b,lights){
+  if(!PHONE||!frostReady||!b.tier){paintStoneLayers(b,lights);return}
+  const t=b.tier,m=models[t],d=pixelScale(),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+3,size=2*half;
+  const {x,y}=b.position,last=b.lastPlace;b.lastPlace={x,y,angle:b.angle};
+  if(!last||Math.hypot(x-last.x,y-last.y)>.4||Math.abs(b.angle-last.angle)>.004){paintStoneLayers(b,lights);return}
+  let c=b.stoneCache;
+  if(!c){c=b.stoneCache={key:'',canvas:document.createElement('canvas')};c.ctx=c.canvas.getContext('2d')}
+  const key=t+'|'+size+'|'+q+'|'+stoneKeyOf(lights)+'|'+BOUNCE_GAIN+'|'+BOUNCE_STRENGTH+'|'+(SHADED[t]&&SHADED[t].nacre?Math.floor(performance.now()/50):0)+'|'+Math.floor((frostGeneration+b.id%STONE_FROST_EVERY)/STONE_FROST_EVERY);
+  const M=ctx.getTransform(),nx=M.a*x+M.c*y+M.e,ny=M.b*x+M.d*y+M.f;
+  if(c.key!==key||Math.hypot(x-c.x,y-c.y)>STONE_SHIFT[0]||Math.abs(b.angle-c.angle)>STONE_SHIFT[1]){
+    if(c.canvas.width!==size)c.canvas.width=c.canvas.height=size;
+    const g=c.ctx;g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
+    const frame=ctx;devX=Math.floor(nx-half);devY=Math.floor(ny-half);
+    // The layers go over a copy of the frame behind the stone, as they would on the frame
+    // itself; then all but the stone's own shape is cut away.
+    g.drawImage(canvas,devX,devY,size,size,0,0,size,size);
+    g.setTransform(M.a,M.b,M.c,M.d,M.e-devX,M.f-devY);
+    Object.assign(c,{key,x,y,angle:b.angle,dx:devX,dy:devY,cx:nx,cy:ny});
+    ctx=g;
+    try{paintStoneLayers(b,lights)}finally{ctx=frame;devX=devY=0}
+    g.save();g.globalCompositeOperation='destination-in';g.globalAlpha=1;g.translate(x,y);g.rotate(b.angle);
+    g.drawImage(sprites[t],-m.center.x,-m.center.y,widths[t],m.height);g.restore();
+    g.setTransform(1,0,0,1,0,0);
+  }
+  // Moved along by whole pixels while it has not turned (kept sharp), else turned with it.
+  const turn=b.angle-c.angle;
+  ctx.save();ctx.setTransform(1,0,0,1,0,0);
+  if(Math.abs(turn)<.002)ctx.drawImage(c.canvas,Math.round(c.dx+nx-c.cx),Math.round(c.dy+ny-c.cy));
+  else{ctx.translate(nx,ny);ctx.rotate(turn);ctx.drawImage(c.canvas,c.dx-c.cx,c.dy-c.cy)}
+  ctx.restore();
+}
 // A phone keeps each stone's clear rim (holder.edgeCache) until the frosted view is taken
 // again or the stone moves or turns.
 function clearEdges(x,y,t,angle,holder){
@@ -1487,14 +1557,14 @@ function clearEdges(x,y,t,angle,holder){
     let c=holder.edgeCache;
     if(!c){c=holder.edgeCache={key:'',canvas:document.createElement('canvas')};c.ctx=c.canvas.getContext('2d')}
     if(c.canvas.width<size||c.canvas.height<size)c.canvas.width=c.canvas.height=size;
-    if(c.key===key){ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(c.canvas,0,0,size,size,bx,by,size,size);ctx.restore();return}
+    if(c.key===key){ctx.save();ctx.setTransform(1,0,0,1,-devX,-devY);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(c.canvas,0,0,size,size,bx,by,size,size);ctx.restore();return}
     c.key=key;tmp=c.canvas;g=c.ctx;
   }
   if(tmp.width<size||tmp.height<size)tmp.width=tmp.height=size;g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
   g.drawImage(frost,-bx,-by,canvas.width,canvas.height);
   g.globalCompositeOperation='destination-in';g.setTransform(q,0,0,q,cx-bx,cy-by);g.rotate(angle);
   g.drawImage(edgeMask(t),-m.center.x,-m.center.y,widths[t],m.height);
-  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(tmp,0,0,size,size,bx,by,size,size);ctx.restore();
+  ctx.save();ctx.setTransform(1,0,0,1,-devX,-devY);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(tmp,0,0,size,size,bx,by,size,size);ctx.restore();
 }
 // Rim light: a thin line of light along each stone's edge on the side facing the light
 // (from the upper left, RIM_DIR) only, added onto the stone so it shines, and fading slowly
@@ -1573,14 +1643,14 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=8';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=9';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
     await prepareShadedStones(kinds,false);
     // Whatever was made from the stand-ins is made again.
     for(const t of kinds){delete edgeMasks[t];delete rimSets[t];models[t].lastPhase=-1}
-    for(const b of [...stones,heldBody])if(b&&kinds.includes(String(b.tier))){b.litCache=null;b.bounceCache=null}
+    for(const b of [...stones,heldBody])if(b&&kinds.includes(String(b.tier))){b.litCache=null;b.bounceCache=null;b.stoneCache=null}
   })().catch(e=>{console.error(e);lateStones=null}));
 }
 async function start(){
@@ -1675,7 +1745,7 @@ if(new URLSearchParams(location.search).has('perf')){
 if(deepPerf){
   const total={},calls={};let frames=0,since=performance.now();
   const wait=()=>{try{ctx.getImageData(0,0,1,1)}catch{}};
-  for(const name of ['drawSky','drawLake','drawWater','drawHeldReflection','drawGlints','drawFoam','drawHeldGlow','drawWeeds','drawSwimmer','drawGulls','drawDangerLine','drawBubbles','drawShadow','bounceLights','burstLights','drawGroundBounce','drawMoonHalo','drawBursts','drawCavities','drawShards','takeFrost','paintStone','paintShaded','paintBounce','clearEdges','rimLight','drawRipples','drawSplashes','drawPops','drawAim','drawAimArrow','paintSeaLight','drawMoonGlints','drawSwimmer','drawUnderwaterTint','drawTallies','step']){
+  for(const name of ['drawSky','drawStone','drawWater','drawHeldReflection','drawGlints','drawFoam','drawHeldGlow','drawWeeds','drawSwimmer','drawGulls','drawDangerLine','drawBubbles','drawShadow','bounceLights','burstLights','drawGroundBounce','drawMoonHalo','drawBursts','drawCavities','drawShards','takeFrost','paintStone','paintShaded','paintBounce','clearEdges','rimLight','drawRipples','drawSplashes','drawPops','drawAim','drawAimArrow','paintSeaLight','drawMoonGlints','drawSwimmer','drawUnderwaterTint','drawTallies','step']){
     const f=window[name];if(typeof f!=='function')continue;
     window[name]=function(...a){wait();const t0=performance.now();try{return f.apply(this,a)}finally{wait();total[name]=(total[name]||0)+performance.now()-t0;calls[name]=(calls[name]||0)+1}};
   }
@@ -1689,9 +1759,9 @@ if(deepPerf){
 }
 function rebuildCaches(){
   skyCache=null;skyCacheA=-1;foamCanvas=null;
-  ringTexture=makeRingTexture();glintSprite=makeGlintSprite();glazeGulls();prepareWeeds();
+  ringTexture=makeRingTexture();glintSprite=makeGlintSprite();glazeGulls();prepareWeeds();bubbleSizes=null;
   for(const m of models){m.lastPhase=-1;const c=document.createElement('canvas');c.width=m.light.width;c.height=m.light.height;m.light=c}
-  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null;b.edgeCache=null}}
+  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null;b.edgeCache=null;b.stoneCache=null}}
 }
 start().then(()=>{
   // A page opened with a touch pointer (a phone, or a desktop browser emulating one) starts
@@ -1748,13 +1818,115 @@ const SWAY_EDGE=40;
 const UNDER_ROWS=[[8,5],[24,2]];
 // FISH_PIECES: the distant fish's columns (of 320) and rows (of 96) a piece, [desktop, phone].
 const FISH_PIECES=[[8,4],[16,8]];
+// The water drawn on the graphics chip. For each pixel of the water (picture rows 292 to H)
+// it finds the lake picture's pixel the strip drawing below would put there:
+// - the surface (rows 292..450): each column stretched by the rolling swell (the reflection
+//   above the crest, the rest below it), then the row moved sideways by surfaceSway;
+// - under it: moved sideways by underwaterShift between the rock faces (LEFT_PIC,
+//   RIGHT_PIC), easing off to nothing over SWAY_EDGE px towards either face;
+// and only inside the water's outline (waterMaskPic, made once as a picture). The strips
+// sway in bands of rows and slices; here every row and column has its own, a touch smoother.
+const WATER_GL=new URLSearchParams(location.search).get('water')!=='strips';
+let waterGL=null,waterGLFailed=!WATER_GL;
+function makeWaterGL(){
+  const c=document.createElement('canvas');
+  const gl=c.getContext('webgl',{premultipliedAlpha:true,alpha:true,antialias:false,preserveDrawingBuffer:true});
+  if(!gl)return null;
+  const compile=(type,src)=>{const sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(sh));return sh};
+  const prog=gl.createProgram();
+  gl.attachShader(prog,compile(gl.VERTEX_SHADER,`attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`));
+  gl.attachShader(prog,compile(gl.FRAGMENT_SHADER,`precision highp float;
+uniform sampler2D lakeTex,maskTex;
+// region: where this picture sits on the frame (device px: left, top, width, height);
+// toPic: device px to picture units (x scale, x offset, y scale, y offset).
+uniform vec4 region,toPic;
+uniform float t,W,H,anchor,stretch,swayEdge;
+uniform vec2 L[12],R[12];
+float edgeL(float y){for(int i=1;i<12;i++){vec2 a=L[i-1],b=L[i];if(y<=b.y)return a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y);}return L[11].x;}
+float edgeR(float y){for(int i=1;i<12;i++){vec2 a=R[i-1],b=R[i];if(y<=b.y)return a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y);}return R[11].x;}
+float swell(float x){return 3.6*sin(x*.013+t*2.05)+2.2*sin(x*.034-t*1.6)+.9*sin(x*.081+t*3.1);}
+float surfaceSway(float y){
+  float near=max(0.,(y-292.)/89.),fade=1.-clamp((y-352.)/24.,0.,1.);
+  return 4.2*pow(near,1.3)*fade*(.65*sin(y*.45-t*2.6)+.35*sin(y*.17+t*1.7));
+}
+float py(float y){return anchor+(y-anchor)*stretch;}
+float underwaterShift(float y){
+  float fade=clamp((y-py(450.))/(40.*stretch),0.,1.);
+  return fade*(2.35*sin(y*.027+t*.74)+1.55*sin(y*.013-t*.49));
+}
+void main(){
+  float dx=region.x+gl_FragCoord.x,dy=region.y+region.w-gl_FragCoord.y;
+  float x=(dx-toPic.y)/toPic.x,y=(dy-toPic.w)/toPic.z;
+  if(y<292.||y>H){gl_FragColor=vec4(0.);return;}
+  float m=texture2D(maskTex,vec2(x/W,y/H)).a;
+  if(m<.002){gl_FragColor=vec4(0.);return;}
+  float sx=x,sy=y;
+  if(y<450.){
+    float shift=surfaceSway(floor(y/2.)*2.);
+    sx=x-shift;
+    float crest=397.+swell(sx);
+    sy=y<crest?292.+(y-292.)*105./(crest-292.):397.+(y-crest)*53./(450.-crest);
+  }else{
+    float lo=edgeL(y),hi=edgeR(y);
+    float k=clamp(min(x-lo,hi-x)/swayEdge,0.,1.);
+    sx=x-underwaterShift(py(y))*k;
+  }
+  vec4 c=texture2D(lakeTex,vec2(sx/W,sy/H));
+  gl_FragColor=vec4(c.rgb*m,m);
+}`));
+  gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const at=gl.getAttribLocation(prog,'p');gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,2,gl.FLOAT,false,0,0);
+  const u=name=>gl.getUniformLocation(prog,name);
+  const texture=(unit,source)=>{const tx=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,tx);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);return tx};
+  // The water's outline as a picture, one pixel a picture unit.
+  const mask=document.createElement('canvas');mask.width=W;mask.height=H;
+  const mg=mask.getContext('2d');mg.fillStyle='#fff';mg.fill(waterMaskPic);
+  texture(1,mask);gl.uniform1i(u('maskTex'),1);
+  gl.uniform1i(u('lakeTex'),0);
+  gl.uniform1f(u('W'),W);gl.uniform1f(u('H'),H);gl.uniform1f(u('anchor'),BG_ANCHOR);gl.uniform1f(u('stretch'),BG_STRETCH);gl.uniform1f(u('swayEdge'),SWAY_EDGE);
+  gl.uniform2fv(u('L'),LEFT_PIC.flat());gl.uniform2fv(u('R'),RIGHT_PIC.flat());
+  let lakeIn=null,lakeTx=null;
+  c.addEventListener('webglcontextlost',()=>{waterGL=null});
+  return {canvas:c,draw(time,region,toPic){
+    if(lakeIn!==lake){if(lakeTx)gl.deleteTexture(lakeTx);lakeTx=texture(0,lake);lakeIn=lake}
+    if(c.width!==region[2]||c.height!==region[3]){c.width=region[2];c.height=region[3]}
+    gl.viewport(0,0,c.width,c.height);
+    gl.uniform1f(u('t'),time);gl.uniform4fv(u('region'),region);gl.uniform4fv(u('toPic'),toPic);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  }};
+}
+function drawWater(t){
+  if(!waterGLFailed){
+    try{
+      if(!waterGL)waterGL=makeWaterGL();
+      if(waterGL){
+        // The frame's transform here maps picture units to device px (stretched rows).
+        const M=ctx.getTransform();
+        const x0=Math.max(0,Math.floor(M.e)),x1=Math.min(canvas.width,Math.ceil(M.a*W+M.e));
+        const y0=Math.max(0,Math.floor(M.d*292+M.f)),y1=Math.min(canvas.height,Math.ceil(M.d*H+M.f));
+        if(x1<=x0||y1<=y0)return;
+        waterGL.draw(t,[x0,y0,x1-x0,y1-y0],[M.a,M.e,M.d,M.f]);
+        ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(waterGL.canvas,x0,y0);ctx.restore();
+        return;
+      }
+      waterGLFailed=true;
+    }catch(e){console.error(e);waterGLFailed=true;waterGL=null}
+  }
+  drawWaterStrips(t);
+}
 // The span of world columns the screen shows, with pad columns to spare on either side
 // (on a phone the basin only, on a desktop the whole picture).
 function shownColumns(pad){
   if(!view)return [0,W];
   return [Math.max(0,-view.x/view.sx-pad),Math.min(W,(canvas.clientWidth-view.x)/view.sx+pad)];
 }
-function drawWater(t){
+function drawWaterStrips(t){
   const R=BG;surfCtx.clearRect(0,0,surfCanvas.width,surfCanvas.height);
   // Only what the screen shows is drawn (the sway moves rows a few px at most).
   const [shownLo,shownHi]=shownColumns(12),from=Math.floor(shownLo/7)*7,to=Math.min(W,Math.ceil((shownHi-from)/7)*7+from);
@@ -2021,8 +2193,10 @@ function drawFish(t,f,near,x,fy,width,beat){
   target.restore();
   if(!near){
     target.save();target.globalCompositeOperation='destination-in';
-    // The mask is traced on the picture, so it is stretched with it.
-    target.drawImage(channelMask,-bx,py(0)-by,W,H*BG_STRETCH);target.restore();
+    // The mask is traced on the picture, so it is stretched with it. Only the part under
+    // the buffer is drawn (in mask pixels: kx a world column, ky a world row).
+    const kx=channelMask.width/W,ky=channelMask.height/(H*BG_STRETCH);
+    target.drawImage(channelMask,bx*kx,(by-py(0))*ky,128*kx,96*ky,0,0,128,96);target.restore();
     for(let row=0;row<96;row+=rowsEach){
       const y=by+row;
       ctx.drawImage(fishBuffer,0,row,128,rowsEach,bx+underwaterShift(y,t),y,128,rowsEach+.25);
@@ -2379,6 +2553,10 @@ const BOUNCE_STEPS=[[60,1],[24,3]];
 // A phone works a stone's bounced light out again at most every BOUNCE_EVERY_PHONE ms; in
 // between it shows the last one, which turns and moves with the stone.
 const BOUNCE_EVERY_PHONE=70;
+// At most BOUNCE_PER_FRAME_PHONE stones' light is worked out anew in one phone frame; the
+// rest wait a frame or two with the light they have (bounceBudget, set as a frame begins).
+const BOUNCE_PER_FRAME_PHONE=3;
+let bounceBudget=Infinity;
 function paintBounce(b,lights){
   if(!lights)return;
   const m=models[b.tier],w=widths[b.tier],h=m.height,q=pixelScale()*view.sx;
@@ -2386,18 +2564,26 @@ function paintBounce(b,lights){
   const cos=Math.cos(-b.angle),sin=Math.sin(-b.angle);
   const local=lights.map(l=>{const dx=l.x-b.position.x,dy=l.y-b.position.y;return {lx:dx*cos-dy*sin,ly:dx*sin+dy*cos,r:l.r,rgb:l.rgb,k:Math.min(1,l.k*BOUNCE_STRENGTH)}});
   const [turnSteps,px]=BOUNCE_STEPS[PHONE?1:0];
-  const key=b.tier+'|'+cw+'|'+ch+'|'+Math.round(b.angle*turnSteps)+'|'+local.map(l=>Math.round(l.lx/px)+','+Math.round(l.ly/px)+','+Math.round(l.r/px)+','+l.rgb+','+Math.round(l.k*40)).join(';');
+  const key=b.tier+'|'+cw+'|'+ch+'|'+BOUNCE_GAIN+'|'+Math.round(b.angle*turnSteps)+'|'+local.map(l=>Math.round(l.lx/px)+','+Math.round(l.ly/px)+','+Math.round(l.r/px)+','+l.rgb+','+Math.round(l.k*40)).join(';');
   let cache=b.bounceCache;
   const now=performance.now();
-  if(!cache||(cache.key!==key&&!(PHONE&&cache.key&&now-cache.at<BOUNCE_EVERY_PHONE&&cache.canvas.width===cw&&cache.canvas.height===ch))){
-    if(!cache){cache=b.bounceCache={key:'',at:0,canvas:document.createElement('canvas')}}
-    cache.at=now;
+  const sizeOk=cache&&cache.canvas.width===cw&&cache.canvas.height===ch;
+  const wait=PHONE&&sizeOk&&cache.key&&(now-cache.at<BOUNCE_EVERY_PHONE||bounceBudget<=0);
+  if(!cache||(cache.key!==key&&!wait)){
+    if(!cache){cache=b.bounceCache={key:'',at:0,canvas:document.createElement('canvas'),baked:document.createElement('canvas')}}
+    cache.at=now;bounceBudget--;
     const out=cache.canvas;if(out.width!==cw||out.height!==ch){out.width=cw;out.height=ch}
     renderBounce(out.getContext('2d'),m,b.litCache&&b.litCache.tier===b.tier?b.litCache.canvas:m.light,b.tier,local,w,h,cw,ch,q);cache.key=key;
+    // The light added BOUNCE_GAIN times over (1, 1, then the rest), kept as one picture:
+    // added onto the frame it gives the same as adding the light that many times.
+    const bk=cache.baked;if(bk.width!==cw||bk.height!==ch){bk.width=cw;bk.height=ch}
+    const g=bk.getContext('2d');g.globalCompositeOperation='source-over';g.globalAlpha=1;g.clearRect(0,0,cw,ch);
+    g.globalCompositeOperation='lighter';
+    for(let gain=BOUNCE_GAIN;gain>0;gain--){g.globalAlpha=Math.min(1,gain);g.drawImage(out,0,0)}
   }
   ctx.save();ctx.translate(b.position.x,b.position.y);ctx.rotate(b.angle);
   ctx.globalCompositeOperation='lighter';
-  for(let gain=BOUNCE_GAIN;gain>0;gain--){ctx.globalAlpha=Math.min(1,gain);ctx.drawImage(cache.canvas,0,0,cw,ch,-m.center.x,-m.center.y,w,h)}
+  ctx.drawImage(cache.baked,0,0,cw,ch,-m.center.x,-m.center.y,w,h);
   ctx.restore();
 }
 function renderBounce(out,m,lit,tier,local,w,h,cw,ch,q){
