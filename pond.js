@@ -266,7 +266,9 @@ function reset(){
       }
       // A knock under water shakes a few small bubbles loose from between the stones.
       if(kind==='stone'&&speed>1.1){const c=collision.supports&&collision.supports[0]||{x:(a.position.x+b.position.x)/2,y:(a.position.y+b.position.y)/2};
-        if(c.y>water+8)emitAt(c.x,c.y,2+Math.floor(Math.random()*2+Math.min(2,speed/4)),3.2)}
+        if(c.y>water+8)emitAt(c.x,c.y,2+Math.floor(Math.random()*2+Math.min(2,speed/4)),3.2);
+        // A hard knock (two different stones: matching ones merge) strikes sparks.
+        if(speed>=KNOCK_SPARKS.speed&&a.tier!==b.tier)addKnockSparks(Math.min(a.tier,b.tier),c.x,c.y,speed)}
       const gain=.035+Math.min(1,speed/12)*.13;
       // On the cliff and floor bigger stones knock lower; a little random pitch keeps repeats from sounding alike.
       const big=Math.max(a.tier||0,b.tier||0),wobble=.94+.12*Math.random();
@@ -1030,11 +1032,14 @@ const SKY_FOLD = -600, SKY_STRETCH_MAX = 2;
 const PLAY_SPAN = 920;
 const TALL_ASPECT = 1.2;
 // Upright screens come closer still: the basin's rim at the waterline (where the rock walls
-// start) meets the screen's sides, a little past them (TALL_RIM_CROP of its width),
-// centred on the basin. (They showed PLAY_SPAN across until 4 December 2026.)
-const TALL_RIM_CROP = .03;
+// start) goes past the screen's sides (TALL_RIM_CROP of its width), so the tops of the walls
+// are cut a little. The view is centred halfway between the rim's middle and the basin's
+// middle at its floor, as the basin leans left as it deepens. (They showed PLAY_SPAN across
+// until 4 December 2026, then the rim less 3% until 5 December.)
+const TALL_RIM_CROP = .10;
 const TALL_RIM = [edgeAt(left,water),edgeAt(right,water)];
-const TALL_SPAN = (TALL_RIM[1]-TALL_RIM[0])*(1-TALL_RIM_CROP), TALL_MIDDLE = (TALL_RIM[0]+TALL_RIM[1])/2;
+const TALL_FLOOR = [edgeAt(left,bedHeight(W/2)),edgeAt(right,bedHeight(W/2))];
+const TALL_SPAN = (TALL_RIM[1]-TALL_RIM[0])*(1-TALL_RIM_CROP), TALL_MIDDLE = (TALL_RIM[0]+TALL_RIM[1]+TALL_FLOOR[0]+TALL_FLOOR[1])/4;
 // Rows that always stay on screen: the stone in hand with room to aim above it, and the
 // floor the stones rest on.
 // (World rows: the stone is held at origin.y.)
@@ -1131,6 +1136,7 @@ function drawAimArrow(){
 }
 function draw(){
   bounceBudget=PHONE?BOUNCE_PER_FRAME_PHONE:Infinity;
+  stoneBudget=STONE_REBUILDS_PHONE;stoneFrame++;
   const w=canvas.clientWidth,h=canvas.clientHeight,d=pixelScale();
   if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){canvas.width=Math.round(w*d);canvas.height=Math.round(h*d)}
   // One uniform scale: the picture's full width where the play area fits (narrower only
@@ -1202,9 +1208,7 @@ function draw(){
   drawCavities(seconds);
   drawShards();
   frostReady=false;
-  if(stones.some(b=>b.tier)||(!ready&&!over&&current)){
-    if(!PHONE||!frostTaken||++frostAge>=FROST_EVERY_PHONE){takeFrost();frostAge=0}else frostReady=true;
-  }
+  if(!PHONE&&(stones.some(b=>b.tier)||(!ready&&!over&&current)))takeFrost();
   for(const b of stones)drawStone(b,bounce.on.get(b));
   drawBubbles(seconds,true);
   drawRipples(seconds);
@@ -1467,16 +1471,15 @@ async function prepareShadedStones(kinds,first){
 // FROST_EDGE_DEPTH of the stone's smaller side inside it, so the middle stays as it is.
 const FROST_ALPHA=.8,FROST_SCALE=1/8,FROST_BLUR=1.5,FROST_EDGE=.45,FROST_EDGE_DEPTH=.12;
 const frost=document.createElement('canvas'),frostCtx=frost.getContext('2d');
-let frostReady=false,frostTaken=false,frostAge=0,frostGeneration=0;
-// A phone takes the blurred copy only every FROST_EVERY_PHONE frames and uses the last one
-// in between: the water behind the stones moves slowly, and copying the frame is costly there.
-const FROST_EVERY_PHONE=3;
+// A phone has no frosted glass: its stones are drawn solid, as copying and blurring the
+// frame is costly there.
+let frostReady=false;
 function takeFrost(){
   const w=Math.max(1,Math.round(canvas.width*FROST_SCALE)),h=Math.max(1,Math.round(canvas.height*FROST_SCALE));
   if(frost.width!==w||frost.height!==h){frost.width=w;frost.height=h}
   frostCtx.filter='blur('+FROST_BLUR+'px)';frostCtx.imageSmoothingQuality='high';
   frostCtx.clearRect(0,0,w,h);frostCtx.drawImage(canvas,0,0,w,h);frostCtx.filter='none';
-  frostReady=frostTaken=true;frostGeneration++;
+  frostReady=true;
 }
 function paintStone(x,y,t,angle,holder){
   if(!t||!frostReady)return paint(x,y,t,angle,holder);
@@ -1503,27 +1506,38 @@ const edgeTmp=document.createElement('canvas'),edgeCtx=edgeTmp.getContext('2d');
 // A stone's layers: frosted glass and paint, bounced light, clear rim, rim light.
 function paintStoneLayers(b,lights){
   const {x,y}=b.position;
-  paintStone(x,y,b.tier,b.angle,b);paintBounce(b,lights);clearEdges(x,y,b.tier,b.angle,b);rimLight(x,y,b.tier,b.angle);
+  paintStone(x,y,b.tier,b.angle,b);paintBounce(b,lights);clearEdges(x,y,b.tier,b.angle);rimLight(x,y,b.tier,b.angle);
 }
 // On a phone a stone at rest is drawn from its kept picture (b.stoneCache: a square of
 // device pixels round it, made at the place and turn it had then), set at its place and
 // turn now. It is made again when the stone has moved or turned more than STONE_SHIFT
 // (world px, radians) since, its neighbours' light changes (their place and size in steps
-// of STONE_LIGHT_STEP px), a moonstone's colours drift, or every STONE_FROST_EVERY blurred
-// copies for the water seen through it (at a different one for each stone, so they do not
-// all redo it at once). A stone moving more than a little a frame is drawn layer by layer.
-const STONE_FROST_EVERY=4,STONE_SHIFT=[1.5,.02],STONE_LIGHT_STEP=4;
-const stoneKeyOf=lights=>lights?lights.map(l=>Math.round(l.x/STONE_LIGHT_STEP)+','+Math.round(l.y/STONE_LIGHT_STEP)+','+Math.round(l.r/STONE_LIGHT_STEP)+','+l.rgb+','+Math.round(l.k*40)).join(';'):'';
+// of STONE_LIGHT_STEP px), or a moonstone's colours drift. A moving stone is drawn from it too; one that has turned
+// STONE_TURN_NOW (radians) since is made again at once (every other frame at most), so its
+// rim light stays on the side the light comes from.
+// The light counts in steps: its colour in STONE_COLOUR_STEP, its strength in
+// STONE_STRENGTH_STEP, and a light fainter than STONE_FAINT not at all. At most
+// STONE_REBUILDS_PHONE pictures are made again a frame, each at most once in STONE_MIN_AGE
+// frames; one left waiting STONE_MAX_AGE frames is made again whatever the count. The rest
+// keep their picture a little longer. A new size (the screen turned or zoomed) is made at once.
+const STONE_SHIFT=[1.5,.02],STONE_LIGHT_STEP=4;
+const STONE_COLOUR_STEP=32,STONE_STRENGTH_STEP=.1,STONE_FAINT=.06;
+const STONE_REBUILDS_PHONE=2,STONE_MIN_AGE=4,STONE_MAX_AGE=12,STONE_TURN_NOW=.15;
+let stoneBudget=Infinity,stoneFrame=0;
+const stoneKeyOf=lights=>lights?lights.filter(l=>l.k>=STONE_FAINT).map(l=>Math.round(l.x/STONE_LIGHT_STEP)+','+Math.round(l.y/STONE_LIGHT_STEP)+','+Math.round(l.r/STONE_LIGHT_STEP)+','+l.rgb.map(v=>Math.round(v/STONE_COLOUR_STEP))+','+Math.round(l.k/STONE_STRENGTH_STEP)).join(';'):'';
 function drawStone(b,lights){
-  if(!PHONE||!frostReady||!b.tier){paintStoneLayers(b,lights);return}
+  if(!PHONE||!b.tier){paintStoneLayers(b,lights);return}
   const t=b.tier,m=models[t],d=pixelScale(),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+3,size=2*half;
-  const {x,y}=b.position,last=b.lastPlace;b.lastPlace={x,y,angle:b.angle};
-  if(!last||Math.hypot(x-last.x,y-last.y)>.4||Math.abs(b.angle-last.angle)>.004){paintStoneLayers(b,lights);return}
+  const {x,y}=b.position;
   let c=b.stoneCache;
   if(!c){c=b.stoneCache={key:'',canvas:document.createElement('canvas')};c.ctx=c.canvas.getContext('2d')}
-  const key=t+'|'+size+'|'+q+'|'+stoneKeyOf(lights)+'|'+BOUNCE_GAIN+'|'+BOUNCE_STRENGTH+'|'+(SHADED[t]&&SHADED[t].nacre?Math.floor(performance.now()/50):0)+'|'+Math.floor((frostGeneration+b.id%STONE_FROST_EVERY)/STONE_FROST_EVERY);
+  const fixed=t+'|'+size+'|'+q,key=fixed+'|'+stoneKeyOf(lights)+'|'+BOUNCE_GAIN+'|'+BOUNCE_STRENGTH+'|'+(SHADED[t]&&SHADED[t].nacre?Math.floor(performance.now()/50):0);
   const M=ctx.getTransform(),nx=M.a*x+M.c*y+M.e,ny=M.b*x+M.d*y+M.f;
-  if(c.key!==key||Math.hypot(x-c.x,y-c.y)>STONE_SHIFT[0]||Math.abs(b.angle-c.angle)>STONE_SHIFT[1]){
+  const stale=c.key!==key||Math.hypot(x-c.x,y-c.y)>STONE_SHIFT[0]||Math.abs(b.angle-c.angle)>STONE_SHIFT[1];
+  const age=stoneFrame-(c.frame||0);
+  const turned=Math.abs(b.angle-c.angle)>STONE_TURN_NOW&&age>=2;
+  if(c.fixed!==fixed||turned||stale&&(age>=STONE_MAX_AGE||age>=STONE_MIN_AGE&&stoneBudget>0)){
+    stoneBudget--;c.frame=stoneFrame;c.fixed=fixed;
     if(c.canvas.width!==size)c.canvas.width=c.canvas.height=size;
     const g=c.ctx;g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
     const frame=ctx;devX=Math.floor(nx-half);devY=Math.floor(ny-half);
@@ -1545,21 +1559,11 @@ function drawStone(b,lights){
   else{ctx.translate(nx,ny);ctx.rotate(turn);ctx.drawImage(c.canvas,c.dx-c.cx,c.dy-c.cy)}
   ctx.restore();
 }
-// A phone keeps each stone's clear rim (holder.edgeCache) until the frosted view is taken
-// again or the stone moves or turns.
-function clearEdges(x,y,t,angle,holder){
+function clearEdges(x,y,t,angle){
   if(!t||!frostReady)return;
   const m=models[t],d=pixelScale(),q=d*view.sx,half=Math.ceil(Math.hypot(widths[t],m.height)/2*q)+2;
   const cx=d*(view.sx*x+view.x),cy=d*(view.sy*y+view.y),bx=Math.floor(cx-half),by=Math.floor(cy-half),size=2*half;
-  let tmp=edgeTmp,g=edgeCtx;
-  if(PHONE&&holder){
-    const key=frostGeneration+'|'+t+'|'+bx+'|'+by+'|'+size+'|'+Math.round(angle*120);
-    let c=holder.edgeCache;
-    if(!c){c=holder.edgeCache={key:'',canvas:document.createElement('canvas')};c.ctx=c.canvas.getContext('2d')}
-    if(c.canvas.width<size||c.canvas.height<size)c.canvas.width=c.canvas.height=size;
-    if(c.key===key){ctx.save();ctx.setTransform(1,0,0,1,-devX,-devY);ctx.globalAlpha=FROST_EDGE;ctx.drawImage(c.canvas,0,0,size,size,bx,by,size,size);ctx.restore();return}
-    c.key=key;tmp=c.canvas;g=c.ctx;
-  }
+  const tmp=edgeTmp,g=edgeCtx;
   if(tmp.width<size||tmp.height<size)tmp.width=tmp.height=size;g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.clearRect(0,0,size,size);
   g.drawImage(frost,-bx,-by,canvas.width,canvas.height);
   g.globalCompositeOperation='destination-in';g.setTransform(q,0,0,q,cx-bx,cy-by);g.rotate(angle);
@@ -1643,7 +1647,7 @@ function standInShaded(t){
 let lateStones=null;
 function loadLateStones(){
   return lateStones||(lateStones=(async()=>{
-    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=9';el.onload=resolve;el.onerror=reject;document.head.append(el)});
+    await new Promise((resolve,reject)=>{const el=document.createElement('script');el.src='art/shaded-stones-late'+(window.STONE_ART_LOW?'-low':'')+'.js?v=10';el.onload=resolve;el.onerror=reject;document.head.append(el)});
     const kinds=SHADED_LATE.map(String).filter(t=>SHADED_ART[t]);
     const pictures=await Promise.all(kinds.map(t=>loadImage(SHADED_ART[t].albedo)));
     kinds.forEach((t,i)=>sprites[t]=pictures[i]);
@@ -1761,7 +1765,7 @@ function rebuildCaches(){
   skyCache=null;skyCacheA=-1;foamCanvas=null;
   ringTexture=makeRingTexture();glintSprite=makeGlintSprite();glazeGulls();prepareWeeds();bubbleSizes=null;
   for(const m of models){m.lastPhase=-1;const c=document.createElement('canvas');c.width=m.light.width;c.height=m.light.height;m.light=c}
-  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null;b.edgeCache=null;b.stoneCache=null}}
+  for(const b of [...stones,heldBody]){if(b){b.litCache=null;b.bounceCache=null;b.stoneCache=null}}
 }
 start().then(()=>{
   // A page opened with a touch pointer (a phone, or a desktop browser emulating one) starts
@@ -2447,6 +2451,21 @@ function drawGroundBounce(list){
 // cooling spark lets off a bubble.
 const SPARKS={base:16,perTier:3,shatter:70,speed:[13,13],life:[16,20],drag:.86,bubble:.3};
 let bursts=[],shards=[];
+// Sparks struck where two different stones knock together at KNOCK_SPARKS.speed (px a
+// frame, along the line between them) or faster, drawn under the stones like the merge
+// sparks: base, plus perSpeed for each px a frame past that, up to most; in the smaller
+// stone's colour. Their speed (px a frame: least, random part) grows with the knock's, up to
+// twice; they live as long as the merge sparks.
+const KNOCK_SPARKS={speed:4,base:6,perSpeed:1.5,most:20,sparkSpeed:[7,9]};
+function addKnockSparks(t,x,y,speed){
+  const n=Math.min(KNOCK_SPARKS.most,Math.round(KNOCK_SPARKS.base+KNOCK_SPARKS.perSpeed*(speed-KNOCK_SPARKS.speed))),c=BOUNCE[t].rgb;
+  const k=Math.min(2,speed/KNOCK_SPARKS.speed);
+  for(let i=0;i<n;i++){
+    const dir=Math.random()*Math.PI*2,v=(KNOCK_SPARKS.sparkSpeed[0]+Math.random()*KNOCK_SPARKS.sparkSpeed[1])*k*(.4+.6*Math.random());
+    shards.push({x,y,vx:Math.cos(dir)*v,vy:Math.sin(dir)*v,px:null,py:null,
+      rgb:c,width:1.2+Math.random()*1.6,age:0,life:SPARKS.life[0]+Math.random()*SPARKS.life[1]});
+  }
+}
 const BURST_LIFE=1.1;
 function addBurst(t,x,y,shatter=false){
   bursts.push({t,x,y,start:performance.now()/1000});
